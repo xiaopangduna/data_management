@@ -416,6 +416,10 @@ uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/
 
 uv run python scripts/export_coco_keypoints.py --dataset BBM08S_head --out-dir /path/to/v001_face_42/train --split train --sample-tags kpt_train --keypoints-field keypoints --dry-run
 
+uv run python scripts/export_coco_keypoints.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/face_keypoint/v001 --split train --sample-tags kpt_train --keypoints-field keypoints 
+
+uv run python scripts/export_coco_keypoints.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/face_keypoint/v001_68 --split train_68 --sample-tags kpt68_train --keypoints-field keypoints_68 
+
 ```
 
 默认软链原图。无框图保留为空 txt。`--label-field` 默认 `ground_truth`。`--split` 控制 `images/<split>` 和 `labels/<split>` 目录名，默认 `train`。
