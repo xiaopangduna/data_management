@@ -1,9 +1,12 @@
 """Classify folder images before import: validate, batch dedupe, optional dataset match.
 
 Without ``--dataset``, only checks the folder itself (corrupt + batch sha256
-duplicates). With ``--dataset``, also matches FiftyOne by ``sha256`` / ``phash``.
+duplicates). ``--hamming-max N`` also drops a later image when its pHash is
+within Hamming distance ``N`` of an already kept image (``batch_near``).
+With ``--dataset``, also matches FiftyOne by ``sha256`` / ``phash``;
+``--hamming-max`` widens that pHash match from an exact hash to distance <= N.
 Writes a CSV under ``tmp/`` and copies into
-``--out-dir/{new,exact_dup,near_dup,batch_dup,corrupt}/``. Outputs use
+``--out-dir/{new,exact_dup,near_dup,batch_dup,batch_near,corrupt}/``. Outputs use
 ``{sha256}{ext}`` flat names by default. Does not modify the dataset.
 """
 
@@ -28,10 +31,19 @@ STATUS_NEW = "new"
 STATUS_EXACT = "exact_dup"
 STATUS_NEAR = "near_dup"
 STATUS_BATCH = "batch_dup"
+STATUS_BATCH_NEAR = "batch_near"
 STATUS_CORRUPT = "corrupt"
 ALL_STATUSES = frozenset(
-    {STATUS_NEW, STATUS_EXACT, STATUS_NEAR, STATUS_BATCH, STATUS_CORRUPT}
+    {
+        STATUS_NEW,
+        STATUS_EXACT,
+        STATUS_NEAR,
+        STATUS_BATCH,
+        STATUS_BATCH_NEAR,
+        STATUS_CORRUPT,
+    }
 )
+PHASH_BITS = 64
 CSV_COLUMNS = (
     "status",
     "filepath",
@@ -56,6 +68,17 @@ def nonempty(value: str) -> str:
 
 def nonempty_path(value: str) -> Path:
     return Path(nonempty(value))
+
+
+def nonnegative_int(value: str) -> int:
+    """Parse a pHash Hamming distance in ``0..64``."""
+    try:
+        parsed = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("hamming distance must be an integer") from error
+    if parsed < 0 or parsed > PHASH_BITS:
+        raise argparse.ArgumentTypeError(f"hamming distance must be 0..{PHASH_BITS}")
+    return parsed
 
 
 def parse_suffixes(value: str) -> frozenset[str]:
@@ -103,6 +126,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=True,
         help="Name outputs {sha256}{ext} under each status folder (default: on).",
     )
+    parser.add_argument(
+        "--hamming-max",
+        default=None,
+        type=nonnegative_int,
+        help=(
+            "Max pHash Hamming distance (0..64). Folder mode: a later image within "
+            "this distance of an already kept image is batch_near. With --dataset, "
+            "pHash hits use this radius instead of an exact hash. Omit for exact "
+            "sha256 folder dedupe and exact dataset pHash matches."
+        ),
+    )
     parser.add_argument("--dry-run", action="store_true", help="Write CSV only; do not write media.")
     return parser.parse_args(argv)
 
@@ -129,6 +163,93 @@ def normalize_hash(value: object) -> str:
     if value is None:
         return ""
     return str(value).strip().lower()
+
+
+def parse_phash_int(phash: str) -> int | None:
+    """Parse a 64-bit hex pHash. Return None when it is not a usable hash."""
+    try:
+        value = int(phash, 16)
+    except ValueError:
+        return None
+    if value < 0 or value.bit_length() > PHASH_BITS:
+        return None
+    return value
+
+
+def phash_bit_blocks(hamming_max: int) -> list[tuple[int, int]]:
+    """Split 64-bit hashes into ``hamming_max + 1`` blocks (pigeonhole).
+
+    Two hashes within this Hamming distance share at least one identical block,
+    so only hashes in the same block need comparing. Same split as
+    ``dedup_fiftyone.phash_bit_blocks``.
+    """
+    block_count = hamming_max + 1
+    base, remainder = divmod(PHASH_BITS, block_count)
+    blocks: list[tuple[int, int]] = []
+    shift = 0
+    for index in range(block_count):
+        width = base + (1 if index < remainder else 0)
+        if width <= 0:
+            continue
+        blocks.append((shift, (1 << width) - 1))
+        shift += width
+    return blocks
+
+
+class PhashIndex:
+    """Find stored pHash payloads within a Hamming radius.
+
+    Distance 0 matches the hex string. Larger distances compare 64-bit values
+    and return matches in insertion order. This index is a lookup, not a
+    connected-component clustering: a query hits only hashes already stored.
+    """
+
+    def __init__(self, hamming_max: int) -> None:
+        if hamming_max < 0 or hamming_max > PHASH_BITS:
+            raise ValueError(f"hamming_max must be 0..{PHASH_BITS}")
+        self.hamming_max = hamming_max
+        self._order = 0
+        self._exact: dict[str, list[tuple[int, object]]] = defaultdict(list)
+        self._all: list[tuple[int, object]] = []
+        self._blocks = phash_bit_blocks(hamming_max) if 0 < hamming_max < PHASH_BITS else []
+        self._buckets: list[dict[int, list[tuple[int, int, object]]]] = [
+            defaultdict(list) for _ in self._blocks
+        ]
+
+    def add(self, phash: str, payload: object) -> None:
+        order = self._order
+        self._order += 1
+        if self.hamming_max <= 0 or self.hamming_max >= PHASH_BITS:
+            self._exact[phash].append((order, payload))
+            self._all.append((order, payload))
+            return
+        value = parse_phash_int(phash)
+        if value is None:
+            return
+        item = (order, value, payload)
+        for (shift, mask), bucket in zip(self._blocks, self._buckets, strict=True):
+            bucket[(value >> shift) & mask].append(item)
+
+    def hits(self, phash: str) -> list[object]:
+        if self.hamming_max <= 0:
+            return [payload for _order, payload in self._exact.get(phash, [])]
+        if self.hamming_max >= PHASH_BITS:
+            return [payload for _order, payload in self._all]
+        value = parse_phash_int(phash)
+        if value is None:
+            return []
+        found: dict[int, object] = {}
+        for (shift, mask), bucket in zip(self._blocks, self._buckets, strict=True):
+            for order, kept_value, payload in bucket.get((value >> shift) & mask, []):
+                if order in found:
+                    continue
+                if (value ^ kept_value).bit_count() <= self.hamming_max:
+                    found[order] = payload
+        return [found[order] for order in sorted(found)]
+
+    def nearest(self, phash: str) -> object | None:
+        matched = self.hits(phash)
+        return matched[0] if matched else None
 
 
 def validate_image(path: Path) -> str | None:
@@ -222,6 +343,7 @@ def classify_against_dataset(
     by_phash: dict[str, list[tuple[str, str]]],
     *,
     match_dataset: bool,
+    phash_index: PhashIndex | None = None,
 ) -> tuple[str, list[tuple[str, str]], str]:
     """Return status, hits, and detail for dataset matching."""
     if not match_dataset:
@@ -231,7 +353,10 @@ def classify_against_dataset(
         detail = "ambiguous_sha256" if len(exact_hits) > 1 else ""
         return STATUS_EXACT, exact_hits, detail
     if phash:
-        near_hits = by_phash.get(phash, [])
+        if phash_index is not None:
+            near_hits = phash_index.hits(phash)
+        else:
+            near_hits = by_phash.get(phash, [])
         if near_hits:
             detail = "ambiguous_phash" if len(near_hits) > 1 else ""
             return STATUS_NEAR, near_hits, detail
@@ -248,10 +373,16 @@ def classify_image(
     *,
     rename_by_hash: bool,
     match_dataset: bool,
+    phash_index: PhashIndex | None = None,
 ) -> dict[str, str]:
     """Classify one validated image against the dataset indexes."""
     status, hits, detail = classify_against_dataset(
-        sha256, phash, by_sha, by_phash, match_dataset=match_dataset
+        sha256,
+        phash,
+        by_sha,
+        by_phash,
+        match_dataset=match_dataset,
+        phash_index=phash_index,
     )
     canonical = hash_filename(sha256, path) if sha256 else ""
     out_path = destination_for(
@@ -281,10 +412,20 @@ def hash_and_classify(
     *,
     rename_by_hash: bool = True,
     match_dataset: bool = True,
+    hamming_max: int | None = None,
+    phash_index: PhashIndex | None = None,
 ) -> list[dict[str, str]]:
-    """Validate, hash, detect batch dups, then optionally classify against the dataset."""
+    """Validate, hash, detect batch dups, then optionally classify against the dataset.
+
+    When ``hamming_max`` is set, images are walked in the given order. After an
+    exact sha256 duplicate is removed, a later image whose pHash is within that
+    distance of an already kept image is ``batch_near``. The kept image is the
+    earliest one, not a connected-component representative.
+    """
     rows: list[dict[str, str]] = []
     seen_sha256: dict[str, Path] = {}
+    keeper_index = PhashIndex(hamming_max) if hamming_max is not None else None
+    need_phash = match_dataset or hamming_max is not None
     for index, path in enumerate(images, 1):
         sha256 = ""
         try:
@@ -325,7 +466,7 @@ def hash_and_classify(
             continue
 
         phash = ""
-        if match_dataset:
+        if need_phash:
             try:
                 phash = normalize_hash(compute_phash(path))
             except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
@@ -375,6 +516,31 @@ def hash_and_classify(
             continue
 
         seen_sha256[sha256] = path
+        if keeper_index is not None and phash:
+            keeper = keeper_index.nearest(phash)
+            if isinstance(keeper, str) and keeper:
+                canonical = hash_filename(sha256, path)
+                out_path = destination_for(
+                    out_dir,
+                    path,
+                    STATUS_BATCH_NEAR,
+                    rename_by_hash=rename_by_hash,
+                    sha256=sha256,
+                )
+                rows.append(
+                    empty_row(
+                        path,
+                        status=STATUS_BATCH_NEAR,
+                        sha256=sha256,
+                        phash=phash,
+                        out_filepath=str(out_path),
+                        canonical_sha256_name=canonical,
+                        issue="batch_near",
+                        detail=keeper,
+                    )
+                )
+                continue
+            keeper_index.add(phash, str(path))
         rows.append(
             classify_image(
                 path,
@@ -385,6 +551,7 @@ def hash_and_classify(
                 out_dir,
                 rename_by_hash=rename_by_hash,
                 match_dataset=match_dataset,
+                phash_index=phash_index,
             )
         )
         if index % 1000 == 0:
@@ -473,11 +640,19 @@ def run(args: argparse.Namespace, fo=None, compute_sha256=None, compute_phash=No
             ids, sha256s, phashes, filepaths
         )
 
-    if compute_sha256 is None or (match_dataset and compute_phash is None):
+    dataset_phash_index = None
+    if match_dataset and args.hamming_max is not None and args.hamming_max > 0:
+        dataset_phash_index = PhashIndex(args.hamming_max)
+        for digest, samples in by_phash.items():
+            for sample in samples:
+                dataset_phash_index.add(digest, sample)
+
+    need_phash = match_dataset or args.hamming_max is not None
+    if compute_sha256 is None or (need_phash and compute_phash is None):
         media = load_update_media()
         if compute_sha256 is None:
             compute_sha256 = media.compute_sha256_hex
-        if match_dataset and compute_phash is None:
+        if need_phash and compute_phash is None:
             compute_phash = media.compute_phash_hex
     if compute_phash is None:
         compute_phash = lambda _path: ""
@@ -492,6 +667,8 @@ def run(args: argparse.Namespace, fo=None, compute_sha256=None, compute_phash=No
         compute_phash,
         rename_by_hash=args.rename_by_hash,
         match_dataset=match_dataset,
+        hamming_max=args.hamming_max,
+        phash_index=dataset_phash_index,
     )
     to_write, rows, skipped_dest = plan_materialize(rows)
     report_name = args.dataset if match_dataset else FOLDER_REPORT_NAME
@@ -499,11 +676,13 @@ def run(args: argparse.Namespace, fo=None, compute_sha256=None, compute_phash=No
 
     print(f"mode={'dry-run' if args.dry_run else 'write'}")
     print(f"dataset={args.dataset or 'none'}")
+    print(f"hamming_max={'off' if args.hamming_max is None else args.hamming_max}")
     print(f"scanned={len(images)}")
     print(f"new={count_status(rows, STATUS_NEW)}")
     print(f"exact_dup={count_status(rows, STATUS_EXACT)}")
     print(f"near_dup={count_status(rows, STATUS_NEAR)}")
     print(f"batch_dup={count_status(rows, STATUS_BATCH)}")
+    print(f"batch_near={count_status(rows, STATUS_BATCH_NEAR)}")
     print(f"corrupt={count_status(rows, STATUS_CORRUPT)}")
     if match_dataset:
         print(f"missing_sha256={missing_sha256}")

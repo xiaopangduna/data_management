@@ -50,10 +50,17 @@ def test_cli_defaults():
     assert args.rename_by_hash is True
     assert args.suffixes == check.IMAGE_SUFFIXES
     assert args.recursive is True
+    assert args.hamming_max is None
     assert not args.dry_run
     folder_only = check.parse_args(["--images-dir", "/images", "--out-dir", "/out"])
     assert folder_only.dataset is None
+    assert folder_only.hamming_max is None
     base = ["--dataset", "demo", "--images-dir", "/images", "--out-dir", "/out"]
+    assert check.parse_args(base + ["--hamming-max", "8"]).hamming_max == 8
+    with pytest.raises(SystemExit):
+        check.parse_args(base + ["--hamming-max", "-1"])
+    with pytest.raises(SystemExit):
+        check.parse_args(base + ["--hamming-max", "65"])
     assert check.parse_args(base + ["--no-recursive"]).recursive is False
     with pytest.raises(SystemExit):
         check.parse_args(base + ["--export-media", "symlink"])
@@ -350,8 +357,10 @@ def test_folder_only_mode_no_dataset(tmp_path, monkeypatch, capsys):
     assert check.run(args, fo=None, compute_sha256=lambda p: sha(p.read_bytes())) == 0
     output = capsys.readouterr().out
     assert "dataset=none" in output
+    assert "hamming_max=off" in output
     assert "new=3" in output
     assert "batch_dup=1" in output
+    assert "batch_near=0" in output
     assert "corrupt=1" in output
     assert "exact_dup=0" in output and "near_dup=0" in output
     assert (tmp_path / "tmp" / "check_image_dupes_folder.csv").is_file()
@@ -375,3 +384,119 @@ def test_missing_fields_error(tmp_path):
     )
     with pytest.raises(ValueError, match="update_media.py"):
         check.run(args, fo, named_sha, named_phash)
+
+
+def test_phash_index_matches_bruteforce():
+    import random
+
+    rng = random.Random(0)
+    hashes = [f"{rng.getrandbits(64):016x}" for _ in range(40)]
+    index = check.PhashIndex(3)
+    for position, item in enumerate(hashes[:20]):
+        index.add(item, position)
+    for item in hashes[20:]:
+        value = int(item, 16)
+        expected = [
+            position
+            for position, kept in enumerate(hashes[:20])
+            if (value ^ int(kept, 16)).bit_count() <= 3
+        ]
+        assert index.hits(item) == expected
+    exact = check.PhashIndex(0)
+    exact.add(hashes[0], "a")
+    exact.add(hashes[0], "b")
+    exact.add(hashes[1], "c")
+    assert exact.hits(hashes[0]) == ["a", "b"]
+    assert exact.nearest(hashes[1]) == "c"
+    assert exact.nearest("ffffffffffffffff") is None
+
+
+def test_folder_hamming_keeps_earliest_image(tmp_path):
+    images_dir = tmp_path / "images"
+    out_dir = tmp_path / "out"
+    first = save_rgb(images_dir / "a.jpg", (255, 0, 0))
+    second = save_rgb(images_dir / "b.jpg", (0, 255, 0))
+    third = save_rgb(images_dir / "c.jpg", (0, 0, 255))
+    table = {
+        first: "0000000000000000",
+        second: "0000000000000001",
+        third: "0000000000000003",
+    }
+    rows = check.hash_and_classify(
+        [first, second, third],
+        {},
+        {},
+        out_dir,
+        lambda path: sha(path.read_bytes()),
+        lambda path: table[path],
+        rename_by_hash=False,
+        match_dataset=False,
+        hamming_max=1,
+    )
+    assert [row["status"] for row in rows] == ["new", "batch_near", "new"]
+    assert rows[1]["issue"] == "batch_near"
+    assert rows[1]["detail"] == str(first)
+    assert rows[1]["out_filepath"].endswith("batch_near/b.jpg")
+    assert rows[2]["status"] == "new"
+
+
+def test_folder_hamming_off_does_not_hash(tmp_path):
+    images_dir = tmp_path / "images"
+    first = save_rgb(images_dir / "a.jpg", (255, 0, 0))
+    second = save_rgb(images_dir / "b.jpg", (0, 255, 0))
+
+    def unused(_path: Path) -> str:
+        raise AssertionError("phash should not be computed")
+
+    rows = check.hash_and_classify(
+        [first, second],
+        {},
+        {},
+        tmp_path / "out",
+        lambda path: sha(path.read_bytes()),
+        unused,
+        rename_by_hash=False,
+        match_dataset=False,
+    )
+    assert [row["status"] for row in rows] == ["new", "new"]
+
+
+def test_dataset_hamming_radius_matches_nearby_phash(tmp_path):
+    out_dir = tmp_path / "out"
+    path = save_rgb(tmp_path / "images" / "q.jpg", (1, 2, 3))
+    near_hash = "0000000000000001"
+    far_hash = "000000000000000f"
+    by_phash = {
+        near_hash: [("s1", "/ds/near.jpg")],
+        far_hash: [("s2", "/ds/far.jpg")],
+    }
+    query = "0000000000000000"
+    missed = check.classify_image(
+        path,
+        "abc",
+        query,
+        {},
+        by_phash,
+        out_dir,
+        rename_by_hash=False,
+        match_dataset=True,
+    )
+    assert missed["status"] == "new"
+    index = check.PhashIndex(1)
+    for digest, samples in by_phash.items():
+        for sample in samples:
+            index.add(digest, sample)
+    hit = check.classify_image(
+        path,
+        "abc",
+        query,
+        {},
+        by_phash,
+        out_dir,
+        rename_by_hash=False,
+        match_dataset=True,
+        phash_index=index,
+    )
+    assert hit["status"] == "near_dup"
+    assert hit["sample_ids"] == "s1"
+    assert hit["sample_filepaths"] == "/ds/near.jpg"

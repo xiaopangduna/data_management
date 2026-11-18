@@ -413,7 +413,7 @@ uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/
 
 uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/eye/v302_eye/ --split train_v302 --sample-tags train_v302 --classes head-eye_open_0,head-eye_open_1,head-eye_open_2
 
-
+# 导出关键点
 uv run python scripts/export_coco_keypoints.py --dataset BBM08S_head --out-dir /path/to/v001_face_42/train --split train --sample-tags kpt_train --keypoints-field keypoints --dry-run
 
 uv run python scripts/export_coco_keypoints.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/face_keypoint/v001 --split train --sample-tags kpt_train --keypoints-field keypoints 
@@ -490,13 +490,20 @@ uv run python scripts/rename_images_by_hash.py /path/to/images
 
 ## 导入前图片门禁
 
-任何新图可先过图片门禁。不传 `--dataset` 时只检查文件夹自身：损坏 → `corrupt`，内容重复第 2+ 份 → `batch_dup`，其余 → `new`。传入 `--dataset` 时再对照库做 `exact_dup` / `near_dup`。默认递归、输出打平 `{sha256}{ext}`、只 copy。对库模式需先 `update_media.py`。
+任何新图可先过图片门禁。不传 `--dataset` 时只检查文件夹自身：损坏 → `corrupt`，内容重复第 2+ 份 → `batch_dup`，其余 → `new`。`--hamming-max N` 再按 pHash 汉明距离做文件夹内近重复：按路径顺序走，与已经保留的图距离 ≤ N 的后到图 → `batch_near`，每组留最先遇到的一张（只和已保留图比，不做连通分量，避免一串渐变帧收成一张）。传入 `--dataset` 时再对照库做 `exact_dup` / `near_dup`；此时 `--hamming-max` 把库内 pHash 从完全相同放宽到距离 ≤ N。省略该参数时行为与以前相同。默认递归、输出打平 `{sha256}{ext}`、只 copy。对库模式需先 `update_media.py`。
 
 ```bash
 # 仅检查文件夹（不连库）
 uv run python scripts/check_image_dupes.py \
   --images-dir /path/to/candidates \
   --out-dir /path/to/staging \
+  --dry-run
+
+# 文件夹内近重复：先看 new= 是否接近目标张数，再去掉 --dry-run
+uv run python scripts/check_image_dupes.py \
+  --images-dir /path/to/candidates \
+  --out-dir /path/to/staging \
+  --hamming-max 8 \
   --dry-run
 
 # 对照 FiftyOne 库
@@ -515,6 +522,7 @@ staging/
   exact_dup/   # 与库内容完全重复
   near_dup/    # 仅 phash 命中，人工复核
   batch_dup/   # 候选目录内同内容的第 2+ 份
+  batch_near/  # 与已保留图的 pHash 距离不超过 --hamming-max
   corrupt/     # 截断/损坏图
 ```
 
