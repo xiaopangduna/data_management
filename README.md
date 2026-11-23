@@ -409,9 +409,17 @@ uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/
 uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/eye/v301_eye/ --split train_v301 --sample-tags train_v301 --classes head-eye_open_0,head-eye_open_1,head-eye_open_2
 
 uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/eye/v301_eye/ --split test_v301 --sample-tags test_v301 --classes head-eye_open_0,head-eye_open_1,head-eye_open_2 --export-media copy
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/eye/v301_eye/ --split test_v302 --sample-tags test_v302 --classes head-eye_open_0,head-eye_open_1,head-eye_open_2 --export-media copy
+
+# 导出v302数据集
 
 uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/eye/v302_eye/ --split train_v302 --sample-tags train_v302 --classes head-eye_open_0,head-eye_open_1,head-eye_open_2
+
+uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/eye/v302_eye/ --split test_v302 --sample-tags test_v302 --classes head-eye_open_0,head-eye_open_1,head-eye_open_2 --export-media copy
+
+# 导出v401 
+uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/face/v401_face/ --split train_v401 --sample-tags train_v401 --classes head-face_frontal,head-face_side,head-face_head
+
+uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/eye/v302_eye/ --split test_v302 --sample-tags test_v302 --classes head-eye_open_0,head-eye_open_1,head-eye_open_2 --export-media copy
 
 # 导出关键点
 uv run python scripts/export_coco_keypoints.py --dataset BBM08S_head --out-dir /path/to/v001_face_42/train --split train --sample-tags kpt_train --keypoints-field keypoints --dry-run
