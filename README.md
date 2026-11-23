@@ -432,6 +432,8 @@ uv run python scripts/export_coco_keypoints.py --dataset BBM08S_head --out-dir /
 
 默认软链原图。无框图保留为空 txt。`--label-field` 默认 `ground_truth`。`--split` 控制 `images/<split>` 和 `labels/<split>` 目录名，默认 `train`。
 
+`--classes` 里带 `-` 的名字按第一个 `-` 切开：左边是框的类别，右边是这个框必须带有的 tag。`head-face_frontal` 只导出类别为 `head` 且 tag 含 `face_frontal` 的框；`head-age_0` 同样要求 tag `age_0`。没有该 tag 的框不导出。一个框带有多个被点名的 tag 时，按 `--classes` 的顺序各写一条。没有 `-` 的名字仍按类别名匹配。`head` 和 `head-age_0` 不能出现在同一次导出里。
+
 图片和标注采用相同名称主体，例如 `baby_head__adult_head_000001.jpg/.txt`。
 前缀取实际导出标注的类别，去重后按导出类别 ID 顺序排列（未指定 `--classes` 时按类别名排序），最多 6 个类别，超出追加 `__more`；无框图使用 `negative`。类别名中的不安全字符替换为下划线，过长名称截短。后缀为本次导出从 1 开始的全局序号，至少 6 位，原图扩展名保留。不同批次的序号可能重复，不保证跨批次文件名唯一。
 

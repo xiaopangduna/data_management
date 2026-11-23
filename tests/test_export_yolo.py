@@ -96,76 +96,80 @@ def test_export_duplicate_names_and_negatives(tmp_path, mode):
     assert (output / "dataset.yaml").is_file()
 
 
-def age_spec(*classes):
-    return export.parse_attribute_classes(list(classes))
+def tag_spec(*classes):
+    return export.parse_tag_classes(list(classes))
 
 
 def detection(label, *tags, box=(0, 0, 0.5, 0.5)):
     return fo.Detection(label=label, bounding_box=list(box), tags=list(tags))
 
 
-def test_attribute_classes_reject_mixed_axes():
-    assert export.parse_attribute_classes(["baby_head", "adult_head"]) is None
-    spec = age_spec("head-age_0", "head-age_2")
-    assert spec.attribute == "age" and spec.default_value == "age_0"
-    assert spec.by_label_code[("head", 2)] == "head-age_2"
-    mixed = age_spec("head-age_0", "baby_body")
+def test_tag_classes_split_on_the_first_hyphen():
+    assert export.parse_tag_classes(["baby_head", "adult_head"]) is None
+    spec = tag_spec("head-age_0", "head-age_2")
+    assert spec.rules == (
+        ("head", "age_0", "head-age_0"),
+        ("head", "age_2", "head-age_2"),
+    )
+    assert spec.labels == frozenset({"head"})
+    mixed = tag_spec("head-face_frontal", "baby_body")
     assert mixed.plain_labels == frozenset({"baby_body"})
-    assert mixed.labels == frozenset({"head"})
-    with pytest.raises(ValueError, match="overlaps an attribute label"):
-        age_spec("head", "head-age_0")
-    with pytest.raises(ValueError, match="single attribute"):
-        age_spec("head-age_0", "head-eye_0")
-    with pytest.raises(ValueError, match="duplicate attribute code"):
-        age_spec("head-age_0", "head-age_00")
+    assert mixed.rules == (("head", "face_frontal", "head-face_frontal"),)
+    both = tag_spec("head-age_0", "head-eye_open_0")
+    assert [rule[1] for rule in both.rules] == ["age_0", "eye_open_0"]
+    with pytest.raises(ValueError, match="overlaps a tagged label"):
+        tag_spec("head", "head-age_0")
+    with pytest.raises(ValueError, match="label-tag"):
+        tag_spec("head-")
+    with pytest.raises(ValueError, match="label-tag"):
+        tag_spec("-age_0")
 
 
-def test_attribute_resolution_uses_max_tag_or_default():
-    spec = age_spec("head-age_0", "head-age_2", "head-age_10")
+def test_tag_resolution_requires_the_exact_tag():
+    spec = tag_spec("head-age_0", "head-age_2", "head-age_10")
     bare = detection("head")
-    highest = detection("head", "age_0", "age_1", "age_2", "eye_0")
+    several = detection("head", "age_0", "age_1", "age_2", "eye_0")
     explicit_zero = detection("head", "age_0")
     other = detection("face", "age_2")
-    source = fo.Detections(detections=[bare, highest, explicit_zero, other])
-    label, defaulted, omitted, unmapped = export.apply_attribute_labels(source, spec)
-    assert [item.label for item in label.detections] == ["head-age_0", "head-age_2", "head-age_0"]
-    assert defaulted == 1 and omitted == 0 and unmapped == []
+    source = fo.Detections(detections=[bare, several, explicit_zero, other])
+    label, omitted = export.apply_tag_labels(source, spec)
+    assert [item.label for item in label.detections] == [
+        "head-age_0", "head-age_2", "head-age_0",
+    ]
+    assert omitted == 1
     assert bare.label == "head" and bare.tags == []
-    assert highest.tags == ["age_0", "age_1", "age_2", "eye_0"]
+    assert several.tags == ["age_0", "age_1", "age_2", "eye_0"]
 
-    wider = age_spec("head-age_2", "head-age_10")
-    label, defaulted, omitted, unmapped = export.apply_attribute_labels(
+    wider = tag_spec("head-age_2", "head-age_10")
+    label, omitted = export.apply_tag_labels(
         fo.Detections(detections=[detection("head", "age_2", "age_10")]), wider,
     )
-    assert [item.label for item in label.detections] == ["head-age_10"]
-    assert defaulted == 0
+    assert [item.label for item in label.detections] == ["head-age_2", "head-age_10"]
+    assert omitted == 0
 
-    label, defaulted, omitted, unmapped = export.apply_attribute_labels(
+    label, omitted = export.apply_tag_labels(
         fo.Detections(detections=[detection("head", "age_1"), bare]), spec,
     )
-    assert unmapped == [(0, "head-age_1")]
-    assert [item.label for item in label.detections] == ["head-age_0"]
-    assert defaulted == 1
+    assert label.detections == [] and omitted == 2
 
-    only_adult = age_spec("head-age_2")
-    label, defaulted, omitted, unmapped = export.apply_attribute_labels(
+    only_adult = tag_spec("head-age_2")
+    label, omitted = export.apply_tag_labels(
         fo.Detections(detections=[bare]), only_adult,
     )
-    assert label.detections == [] and omitted == 1 and defaulted == 0 and unmapped == []
+    assert label.detections == [] and omitted == 1
 
-    eyes = export.parse_attribute_classes(["head-eye_0", "head-eye_1"])
-    label, defaulted, omitted, unmapped = export.apply_attribute_labels(
+    eyes = export.parse_tag_classes(["head-eye_0", "head-eye_1"])
+    label, omitted = export.apply_tag_labels(
         fo.Detections(detections=[detection("head", "eye_0", "eye_1"), detection("head", "age_2")]),
         eyes,
     )
-    assert [item.label for item in label.detections] == ["head-eye_1", "head-eye_0"]
-    assert defaulted == 1 and unmapped == []
+    assert [item.label for item in label.detections] == ["head-eye_0", "head-eye_1"]
+    assert omitted == 1
 
-    eye_open = export.parse_attribute_classes(
+    eye_open = export.parse_tag_classes(
         ["head-eye_open_0", "head-eye_open_1", "head-eye_open_2"]
     )
-    assert eye_open.attribute == "eye_open" and eye_open.default_value == "eye_open_0"
-    label, defaulted, omitted, unmapped = export.apply_attribute_labels(
+    label, omitted = export.apply_tag_labels(
         fo.Detections(detections=[
             detection("head", "eye_open_1", "eye_open_2"),
             detection("head"),
@@ -173,32 +177,45 @@ def test_attribute_resolution_uses_max_tag_or_default():
         ]),
         eye_open,
     )
-    assert [item.label for item in label.detections] == [
-        "head-eye_open_2", "head-eye_open_0", "head-eye_open_0",
-    ]
-    assert defaulted == 2 and omitted == 0 and unmapped == []
+    assert [item.label for item in label.detections] == ["head-eye_open_1", "head-eye_open_2"]
+    assert omitted == 2
 
-    mixed = age_spec("head-age_0", "baby_body")
-    body = detection("baby_body", "age_2")
-    label, defaulted, omitted, unmapped = export.apply_attribute_labels(
-        fo.Detections(detections=[bare, body, detection("face")]), mixed,
+    faces = tag_spec("head-face_frontal", "head-face_side", "head-face_head")
+    label, omitted = export.apply_tag_labels(
+        fo.Detections(detections=[
+            detection("head", "face_frontal", "age_0"),
+            detection("head", "face_side"),
+            detection("head", "occlusion_0"),
+            detection("baby_body", "face_frontal"),
+        ]),
+        faces,
     )
-    assert [item.label for item in label.detections] == ["head-age_0", "baby_body"]
-    assert defaulted == 1 and omitted == 0 and unmapped == []
+    assert [item.label for item in label.detections] == ["head-face_frontal", "head-face_side"]
+    assert omitted == 1
+
+    mixed = tag_spec("head-age_0", "baby_body")
+    body = detection("baby_body", "age_2")
+    label, omitted = export.apply_tag_labels(
+        fo.Detections(detections=[bare, body, detection("face"), detection("head", "age_0")]),
+        mixed,
+    )
+    assert [item.label for item in label.detections] == ["baby_body", "head-age_0"]
+    assert omitted == 1
     assert body.label == "baby_body" and body.tags == ["age_2"]
 
 
-def test_attribute_export_writes_resolved_class_ids(tmp_path):
+def test_tag_export_writes_resolved_class_ids(tmp_path):
     source = tmp_path / "src.jpg"
     Image.new("RGB", (10, 10), "red").save(source)
     output = tmp_path / "out"
     classes = ["head-age_0", "head-age_2"]
-    spec = export.parse_attribute_classes(classes)
+    spec = export.parse_tag_classes(classes)
     boxes = fo.Detections(detections=[
         detection("head", "age_2", box=(0.1, 0.2, 0.3, 0.4)),
-        detection("head", box=(0.5, 0.5, 0.2, 0.2)),
+        detection("head", "age_0", box=(0.5, 0.5, 0.2, 0.2)),
+        detection("head", box=(0.6, 0.6, 0.1, 0.1)),
     ])
-    with export.make_exporter(output, classes, "copy", attribute_export=spec) as writer:
+    with export.make_exporter(output, classes, "copy", tag_export=spec) as writer:
         writer.export_sample(str(source), boxes)
     stem = "head-age_0__head-age_2_000001"
     annotation = (output / "labels/train" / f"{stem}.txt").read_text().splitlines()
@@ -206,17 +223,19 @@ def test_attribute_export_writes_resolved_class_ids(tmp_path):
     assert [float(part) for part in annotation[0].split()[1:]] == pytest.approx([0.25, 0.4, 0.3, 0.4])
     assert (output / "images/train" / f"{stem}.jpg").is_file()
     assert boxes.detections[0].label == "head"
+    assert boxes.detections[2].tags == []
 
     mixed_output = tmp_path / "mixed"
     mixed_classes = ["head-age_0", "baby_body"]
-    mixed = export.parse_attribute_classes(mixed_classes)
+    mixed = export.parse_tag_classes(mixed_classes)
     mixed_boxes = fo.Detections(detections=[
-        detection("head", box=(0.1, 0.1, 0.2, 0.2)),
+        detection("head", "age_0", box=(0.1, 0.1, 0.2, 0.2)),
         detection("baby_body", "age_2", box=(0.4, 0.4, 0.3, 0.3)),
         detection("face"),
+        detection("head"),
     ])
     with export.make_exporter(
-        mixed_output, mixed_classes, "copy", attribute_export=mixed,
+        mixed_output, mixed_classes, "copy", tag_export=mixed,
     ) as writer:
         writer.export_sample(str(source), mixed_boxes)
     mixed_stem = "head-age_0__baby_body_000001"
@@ -235,10 +254,10 @@ class FakeSample:
         return getattr(self, key)
 
 
-def test_inspect_samples_omits_classes_outside_the_request(tmp_path):
+def test_inspect_samples_omits_boxes_without_the_requested_tag(tmp_path):
     image = tmp_path / "image.jpg"
     Image.new("RGB", (10, 10), "red").save(image)
-    spec = age_spec("head-age_0")
+    spec = tag_spec("head-age_0")
     original = fo.Detections(detections=[
         detection("head"),
         detection("head", "age_0", "age_2"),
@@ -250,12 +269,11 @@ def test_inspect_samples_omits_classes_outside_the_request(tmp_path):
     ]
     inspected = export.inspect_samples(samples, "ground_truth", spec)
     assert inspected["boxes"] == 1
-    assert inspected["defaulted_boxes"] == 1
-    assert inspected["omitted_default_boxes"] == 0
     assert inspected["omitted_boxes"] == 2
     assert inspected["negative_images"] == 1
     assert inspected["detected_classes"] == {"head-age_0"}
     assert [item.label for item in original.detections] == ["head", "head", "face"]
+    assert original.detections[1].tags == ["age_0", "age_2"]
 
 
 def test_export_uses_custom_split_folder(tmp_path):

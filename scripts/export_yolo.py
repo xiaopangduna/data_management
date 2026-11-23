@@ -26,11 +26,6 @@ def names(value: str) -> list[str]:
     return items
 
 
-ATTRIBUTE_CLASS = re.compile(
-    r"^(?P<label>[^-]+)-(?P<attr>[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z][A-Za-z0-9]*)*)_(?P<code>\d+)$"
-)
-
-
 def split_name(value: str) -> str:
     value = nonempty(value)
     if value in {".", ".."} or "/" in value or "\\" in value:
@@ -53,11 +48,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--classes", type=names,
         help=(
             "Classes in class ID order. Plain names match detection.label. "
-            "Names like head-age_0 or head-eye_open_0 use that label plus label tags "
-            "age_<n> or eye_open_<n>: "
-            "the highest n wins, and no such tag exports as <attribute>_0 when that class is listed. "
-            "Plain names may share an export with one attribute when they are not that "
-            "attribute's label. Boxes that resolve to an unlisted class are omitted. "
+            "A name containing '-' is label-tag: the text before the first '-' is "
+            "detection.label, and the rest must appear in that box's tags. "
+            "head-face_frontal and head-age_0 both use this rule. "
+            "A box without a requested tag is omitted. "
+            "A box with several requested tags is written once per tag, in this order. "
+            "Plain names may share an export when they are not one of those labels. "
             "Omit to export every class, sorted."
         ),
     )
@@ -68,83 +64,50 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 @dataclass(frozen=True)
-class AttributeExport:
-    """YOLO classes expanded from detection labels plus one tag attribute."""
+class TagExport:
+    """YOLO classes expanded from a detection label plus one required tag."""
 
-    attribute: str
-    default_value: str
+    rules: tuple[tuple[str, str, str], ...]
     labels: frozenset[str]
-    by_label_code: dict[tuple[str, int], str]
     plain_labels: frozenset[str]
 
 
-def parse_attribute_classes(classes: list[str] | None) -> AttributeExport | None:
-    """Return attribute rules, or None when ``--classes`` are plain labels."""
+def parse_tag_classes(classes: list[str] | None) -> TagExport | None:
+    """Return label-tag rules, or None when ``--classes`` are plain labels."""
     if not classes:
         return None
-    matches = [ATTRIBUTE_CLASS.fullmatch(name) for name in classes]
-    if not any(matches):
+    rules: list[tuple[str, str, str]] = []
+    plain: list[str] = []
+    for name in classes:
+        if "-" not in name:
+            plain.append(name)
+            continue
+        label, tag = name.split("-", 1)
+        if not label or not tag:
+            raise ValueError(f"--classes entry must be label-tag: {name}")
+        rules.append((label, tag, name))
+    if not rules:
         return None
-    parsed = [match for match in matches if match is not None]
-    plain = [name for name, match in zip(classes, matches) if match is None]
-    attributes = {match.group("attr") for match in parsed}
-    if len(attributes) != 1:
-        joined = ", ".join(sorted(attributes))
-        raise ValueError(f"one --classes export accepts a single attribute, got {joined}")
-    by_label_code: dict[tuple[str, int], str] = {}
-    for match in parsed:
-        key = (match.group("label"), int(match.group("code")))
-        if key in by_label_code:
-            raise ValueError(
-                f"duplicate attribute code for {key[0]}: {by_label_code[key]} and {match.group(0)}"
-            )
-        by_label_code[key] = match.group(0)
-    labels = frozenset(label for label, _code in by_label_code)
+    labels = frozenset(label for label, _tag, _name in rules)
     overlap = sorted(set(plain) & labels)
     if overlap:
         joined = ", ".join(overlap)
-        raise ValueError(
-            f"--classes plain name overlaps an attribute label: {joined}"
-        )
-    attribute = next(iter(attributes))
-    return AttributeExport(
-        attribute=attribute,
-        default_value=f"{attribute}_0",
-        labels=labels,
-        by_label_code=by_label_code,
-        plain_labels=frozenset(plain),
-    )
+        raise ValueError(f"--classes plain name overlaps a tagged label: {joined}")
+    return TagExport(rules=tuple(rules), labels=labels, plain_labels=frozenset(plain))
 
 
-def attribute_code(tags, attribute: str) -> tuple[int, bool]:
-    """Return the highest ``attribute_<n>`` tag, or ``(0, True)`` when none exist."""
-    prefix = f"{attribute}_"
-    codes: list[int] = []
-    for tag in tags or []:
-        if not isinstance(tag, str) or not tag.startswith(prefix):
-            continue
-        suffix = tag[len(prefix):]
-        if suffix.isdigit():
-            codes.append(int(suffix))
-    if not codes:
-        return 0, True
-    return max(codes), False
-
-
-def apply_attribute_labels(label, spec: AttributeExport):
+def apply_tag_labels(label, spec: TagExport):
     """Copy in-scope boxes to YOLO class names. The input label is left unchanged."""
     import fiftyone as fo
 
     if label is None:
-        return None, 0, 0, []
+        return None, 0
     detections = getattr(label, "detections", None)
     if not detections:
-        return label, 0, 0, []
+        return label, 0
     kept = []
-    defaulted = 0
-    omitted_default = 0
-    unmapped: list[tuple[int, str]] = []
-    for index, detection in enumerate(detections):
+    omitted = 0
+    for detection in detections:
         if detection.label in spec.plain_labels:
             kept.append(fo.Detection(
                 label=detection.label, bounding_box=list(detection.bounding_box),
@@ -152,25 +115,25 @@ def apply_attribute_labels(label, spec: AttributeExport):
             continue
         if detection.label not in spec.labels:
             continue
-        code, used_default = attribute_code(getattr(detection, "tags", None), spec.attribute)
-        yolo_label = spec.by_label_code.get((detection.label, code))
-        if yolo_label is None:
-            if used_default:
-                omitted_default += 1
-            else:
-                unmapped.append((index, f"{detection.label}-{spec.attribute}_{code}"))
+        present = {tag for tag in (getattr(detection, "tags", None) or []) if isinstance(tag, str)}
+        matched = [
+            name for label_name, tag, name in spec.rules
+            if detection.label == label_name and tag in present
+        ]
+        if not matched:
+            omitted += 1
             continue
-        if used_default:
-            defaulted += 1
-        kept.append(fo.Detection(label=yolo_label, bounding_box=list(detection.bounding_box)))
-    return fo.Detections(detections=kept), defaulted, omitted_default, unmapped
+        kept.extend(
+            fo.Detection(label=name, bounding_box=list(detection.bounding_box))
+            for name in matched
+        )
+    return fo.Detections(detections=kept), omitted
 
 
-def inspect_samples(samples, label_field: str, attribute_export: AttributeExport | None) -> dict:
-    """Count exportable boxes. Attribute rules read label tags and do not modify samples."""
+def inspect_samples(samples, label_field: str, tag_export: TagExport | None) -> dict:
+    """Count exportable boxes. Tag rules read label tags and do not modify samples."""
     detected_classes: set[str] = set()
-    boxes = negatives = 0
-    defaulted_boxes = omitted_default_boxes = omitted_boxes = 0
+    boxes = negatives = omitted_boxes = 0
     for sample in samples:
         if not Path(sample.filepath).is_file():
             raise ValueError(f"Missing image for sample {sample.id}: {sample.filepath}")
@@ -179,11 +142,9 @@ def inspect_samples(samples, label_field: str, attribute_export: AttributeExport
         for detection in detections:
             if not isinstance(detection.label, str) or not detection.label.strip():
                 raise ValueError(f"Empty class label for sample {sample.id}")
-        if attribute_export is not None:
-            labels, defaulted, omitted, unmapped = apply_attribute_labels(labels, attribute_export)
-            defaulted_boxes += defaulted
-            omitted_default_boxes += omitted
-            omitted_boxes += len(unmapped)
+        if tag_export is not None:
+            labels, omitted = apply_tag_labels(labels, tag_export)
+            omitted_boxes += omitted
             detections = labels.detections if labels is not None else []
         negatives += not detections
         boxes += len(detections)
@@ -193,8 +154,6 @@ def inspect_samples(samples, label_field: str, attribute_export: AttributeExport
         "detected_classes": detected_classes,
         "boxes": boxes,
         "negative_images": negatives,
-        "defaulted_boxes": defaulted_boxes,
-        "omitted_default_boxes": omitted_default_boxes,
         "omitted_boxes": omitted_boxes,
     }
 
@@ -232,7 +191,7 @@ def make_exporter(
     classes: list[str],
     export_media: str,
     split: str = "train",
-    attribute_export: AttributeExport | None = None,
+    tag_export: TagExport | None = None,
 ):
     from fiftyone.utils.yolo import YOLOv5DatasetExporter
 
@@ -241,8 +200,8 @@ def make_exporter(
 
         def export_sample(self, image_or_path, label, metadata=None):
             self._sample_index += 1
-            if attribute_export is not None:
-                label, _defaulted, _omitted, _unmapped = apply_attribute_labels(label, attribute_export)
+            if tag_export is not None:
+                label, _omitted = apply_tag_labels(label, tag_export)
             stem = export_stem(label, classes, self._sample_index)
             image_path = Path(self.data_path) / (stem + Path(image_or_path).suffix)
             self._media_exporter.export(image_or_path, outpath=str(image_path))
@@ -267,7 +226,7 @@ def make_exporter(
 def export_dataset(args: argparse.Namespace) -> dict:
     import fiftyone as fo
 
-    attribute_export = parse_attribute_classes(args.classes)
+    tag_export = parse_tag_classes(args.classes)
     output = args.out_dir.expanduser().absolute()
     check_output(output, args.split)
     dataset = fo.load_dataset(args.dataset)
@@ -286,18 +245,16 @@ def export_dataset(args: argparse.Namespace) -> dict:
     if not count:
         raise ValueError("No samples match the requested tags")
 
-    if args.classes is not None and attribute_export is None:
+    if args.classes is not None and tag_export is None:
         view = view.filter_labels(
             args.label_field, fo.ViewField("label").is_in(args.classes),
             only_matches=False,
         )
 
-    inspected = inspect_samples(view.iter_samples(), args.label_field, attribute_export)
+    inspected = inspect_samples(view.iter_samples(), args.label_field, tag_export)
     detected_classes = inspected["detected_classes"]
     boxes = inspected["boxes"]
     negatives = inspected["negative_images"]
-    defaulted_boxes = inspected["defaulted_boxes"]
-    omitted_default_boxes = inspected["omitted_default_boxes"]
 
     classes = args.classes if args.classes is not None else sorted(detected_classes)
     summary = {
@@ -315,11 +272,7 @@ def export_dataset(args: argparse.Namespace) -> dict:
         "boxes": boxes,
         "negative_images": negatives,
     }
-    if attribute_export is not None:
-        summary["attribute"] = attribute_export.attribute
-        summary["default_value"] = attribute_export.default_value
-        summary["defaulted_boxes"] = defaulted_boxes
-        summary["omitted_default_boxes"] = omitted_default_boxes
+    if tag_export is not None:
         summary["omitted_boxes"] = inspected["omitted_boxes"]
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     if args.dry_run:
@@ -329,7 +282,7 @@ def export_dataset(args: argparse.Namespace) -> dict:
     check_output(output, args.split)
     view.export(
         dataset_exporter=make_exporter(
-            output, classes, args.export_media, args.split, attribute_export,
+            output, classes, args.export_media, args.split, tag_export,
         ),
         label_field=args.label_field,
     )
