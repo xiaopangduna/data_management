@@ -33,6 +33,13 @@ class FakeSample(dict):
         dict.__setitem__(self, key, value)
 
 
+def test_phash_from_image_matches_file(tmp_path):
+    path = tmp_path / "a.jpg"
+    Image.new("RGB", (32, 32), color=(10, 20, 30)).save(path)
+    with Image.open(path) as image:
+        assert media.phash_hex_from_image(image) == media.compute_phash_hex(path)
+
+
 def test_phash_truncated_image_is_skipped(tmp_path):
     good = tmp_path / "good.jpg"
     Image.new("RGB", (32, 32), color=(10, 20, 30)).save(good)

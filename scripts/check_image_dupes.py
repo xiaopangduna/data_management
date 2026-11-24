@@ -14,12 +14,19 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import importlib.util
+import io
 import logging
+import os
 import re
 import shutil
 from collections import defaultdict
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
+from typing import NamedTuple
 
 from PIL import Image
 
@@ -44,6 +51,8 @@ ALL_STATUSES = frozenset(
     }
 )
 PHASH_BITS = 64
+DEFAULT_WORKERS = min(8, os.cpu_count() or 1)
+PROBE_CHUNK = 256
 CSV_COLUMNS = (
     "status",
     "filepath",
@@ -68,6 +77,17 @@ def nonempty(value: str) -> str:
 
 def nonempty_path(value: str) -> Path:
     return Path(nonempty(value))
+
+
+def positive_int(value: str) -> int:
+    """Parse a worker count of at least 1."""
+    try:
+        parsed = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("workers must be an integer") from error
+    if parsed < 1:
+        raise argparse.ArgumentTypeError("workers must be >= 1")
+    return parsed
 
 
 def nonnegative_int(value: str) -> int:
@@ -135,6 +155,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "this distance of an already kept image is batch_near. With --dataset, "
             "pHash hits use this radius instead of an exact hash. Omit for exact "
             "sha256 folder dedupe and exact dataset pHash matches."
+        ),
+    )
+    parser.add_argument(
+        "--workers",
+        default=DEFAULT_WORKERS,
+        type=positive_int,
+        help=(
+            "Threads for reading, SHA-256, and decode "
+            f"(default: {DEFAULT_WORKERS}). Classification stays in path order."
         ),
     )
     parser.add_argument("--dry-run", action="store_true", help="Write CSV only; do not write media.")
@@ -250,6 +279,85 @@ class PhashIndex:
     def nearest(self, phash: str) -> object | None:
         matched = self.hits(phash)
         return matched[0] if matched else None
+
+
+class Probe(NamedTuple):
+    """Hashes for one image, or a corrupt outcome before classification."""
+
+    path: Path
+    sha256: str
+    phash: str
+    issue: str
+    detail: str
+
+
+def probe_with_callables(
+    path: Path,
+    compute_sha256: Callable[[Path], str],
+    compute_phash: Callable[[Path], str],
+    need_phash: bool,
+) -> Probe:
+    """Hash and validate one image using the injected callables."""
+    sha256 = ""
+    try:
+        sha256 = normalize_hash(compute_sha256(path))
+    except OSError as error:
+        return Probe(path, "", "", "read_error", str(error))
+
+    validate_error = validate_image(path)
+    if validate_error is not None:
+        issue = "truncated" if "truncated" in validate_error.lower() else "decode_error"
+        return Probe(path, sha256, "", issue, validate_error)
+
+    phash = ""
+    if need_phash:
+        try:
+            phash = normalize_hash(compute_phash(path))
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
+            return Probe(path, sha256, "", "phash_error", str(error))
+    return Probe(path, sha256, phash, "", "")
+
+
+def probe_builtin(path: Path, phash_from_image: Callable | None, need_phash: bool) -> Probe:
+    """Read each file once, then hash and decode those bytes."""
+    try:
+        data = path.read_bytes()
+    except OSError as error:
+        return Probe(path, "", "", "read_error", str(error))
+
+    sha256 = hashlib.sha256(data).hexdigest()
+    if need_phash and phash_from_image is None:
+        raise ValueError("pHash is required but phash_from_image is missing")
+    phash = ""
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            image.load()
+            if need_phash:
+                assert phash_from_image is not None
+                try:
+                    phash = normalize_hash(phash_from_image(image))
+                except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
+                    return Probe(path, sha256, "", "phash_error", str(error))
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
+        message = str(error)
+        issue = "truncated" if "truncated" in message.lower() else "decode_error"
+        return Probe(path, sha256, "", issue, message)
+    return Probe(path, sha256, phash, "", "")
+
+
+def iter_probes(
+    images: list[Path],
+    probe: Callable[[Path], Probe],
+    workers: int,
+) -> Iterator[Probe]:
+    """Yield probes in input order. Workers > 1 only parallelize the probe."""
+    if workers <= 1 or len(images) <= 1:
+        for path in images:
+            yield probe(path)
+        return
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for start in range(0, len(images), PROBE_CHUNK):
+            yield from pool.map(probe, images[start : start + PROBE_CHUNK])
 
 
 def validate_image(path: Path) -> str | None:
@@ -402,6 +510,39 @@ def classify_image(
     )
 
 
+def row_for_probe_issue(
+    probe: Probe,
+    out_dir: Path,
+    *,
+    rename_by_hash: bool,
+) -> dict[str, str]:
+    """Build the corrupt CSV row for a failed probe."""
+    if probe.issue == "read_error":
+        return empty_row(
+            probe.path,
+            status=STATUS_CORRUPT,
+            issue="read_error",
+            detail=probe.detail,
+        )
+    canonical = hash_filename(probe.sha256, probe.path) if probe.sha256 else ""
+    out_path = destination_for(
+        out_dir,
+        probe.path,
+        STATUS_CORRUPT,
+        rename_by_hash=rename_by_hash,
+        sha256=probe.sha256,
+    )
+    return empty_row(
+        probe.path,
+        status=STATUS_CORRUPT,
+        sha256=probe.sha256,
+        out_filepath=str(out_path),
+        canonical_sha256_name=canonical,
+        issue=probe.issue,
+        detail=probe.detail,
+    )
+
+
 def hash_and_classify(
     images: list[Path],
     by_sha: dict[str, list[tuple[str, str]]],
@@ -414,84 +555,43 @@ def hash_and_classify(
     match_dataset: bool = True,
     hamming_max: int | None = None,
     phash_index: PhashIndex | None = None,
+    workers: int = 1,
+    builtin_io: bool = False,
+    phash_from_image: Callable | None = None,
 ) -> list[dict[str, str]]:
     """Validate, hash, detect batch dups, then optionally classify against the dataset.
 
-    When ``hamming_max`` is set, images are walked in the given order. After an
-    exact sha256 duplicate is removed, a later image whose pHash is within that
-    distance of an already kept image is ``batch_near``. The kept image is the
-    earliest one, not a connected-component representative.
+    Reading, SHA-256, and decode run on ``workers`` threads. Classification stays
+    on the calling thread in the given image order. When ``hamming_max`` is set,
+    images are walked in that order. After an exact sha256 duplicate is removed,
+    a later image whose pHash is within that distance of an already kept image is
+    ``batch_near``. The kept image is the earliest one, not a connected-component
+    representative. ``builtin_io`` reads each file once and hashes those bytes.
     """
     rows: list[dict[str, str]] = []
     seen_sha256: dict[str, Path] = {}
     keeper_index = PhashIndex(hamming_max) if hamming_max is not None else None
     need_phash = match_dataset or hamming_max is not None
-    for index, path in enumerate(images, 1):
-        sha256 = ""
-        try:
-            sha256 = normalize_hash(compute_sha256(path))
-        except OSError as error:
+    worker_count = max(1, workers)
+    if builtin_io:
+        probe = partial(probe_builtin, phash_from_image=phash_from_image, need_phash=need_phash)
+    else:
+        probe = partial(
+            probe_with_callables,
+            compute_sha256=compute_sha256,
+            compute_phash=compute_phash,
+            need_phash=need_phash,
+        )
+    logger.info("Hashing %d images with %d workers", len(images), worker_count if len(images) > 1 else 1)
+    for index, probe_result in enumerate(iter_probes(images, probe, worker_count), 1):
+        path = probe_result.path
+        sha256 = probe_result.sha256
+        phash = probe_result.phash
+        if probe_result.issue:
             rows.append(
-                empty_row(
-                    path,
-                    status=STATUS_CORRUPT,
-                    issue="read_error",
-                    detail=str(error),
-                )
+                row_for_probe_issue(probe_result, out_dir, rename_by_hash=rename_by_hash)
             )
-            continue
-
-        validate_error = validate_image(path)
-        if validate_error is not None:
-            canonical = hash_filename(sha256, path) if sha256 else ""
-            out_path = destination_for(
-                out_dir,
-                path,
-                STATUS_CORRUPT,
-                rename_by_hash=rename_by_hash,
-                sha256=sha256,
-            )
-            issue = "truncated" if "truncated" in validate_error.lower() else "decode_error"
-            rows.append(
-                empty_row(
-                    path,
-                    status=STATUS_CORRUPT,
-                    sha256=sha256,
-                    out_filepath=str(out_path),
-                    canonical_sha256_name=canonical,
-                    issue=issue,
-                    detail=validate_error,
-                )
-            )
-            continue
-
-        phash = ""
-        if need_phash:
-            try:
-                phash = normalize_hash(compute_phash(path))
-            except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
-                canonical = hash_filename(sha256, path) if sha256 else ""
-                out_path = destination_for(
-                    out_dir,
-                    path,
-                    STATUS_CORRUPT,
-                    rename_by_hash=rename_by_hash,
-                    sha256=sha256,
-                )
-                rows.append(
-                    empty_row(
-                        path,
-                        status=STATUS_CORRUPT,
-                        sha256=sha256,
-                        out_filepath=str(out_path),
-                        canonical_sha256_name=canonical,
-                        issue="phash_error",
-                        detail=str(error),
-                    )
-                )
-                continue
-
-        if sha256 in seen_sha256:
+        elif sha256 in seen_sha256:
             first = seen_sha256[sha256]
             canonical = hash_filename(sha256, path)
             out_path = destination_for(
@@ -513,11 +613,11 @@ def hash_and_classify(
                     detail=str(first),
                 )
             )
-            continue
-
-        seen_sha256[sha256] = path
-        if keeper_index is not None and phash:
-            keeper = keeper_index.nearest(phash)
+        else:
+            seen_sha256[sha256] = path
+            keeper = None
+            if keeper_index is not None and phash:
+                keeper = keeper_index.nearest(phash)
             if isinstance(keeper, str) and keeper:
                 canonical = hash_filename(sha256, path)
                 out_path = destination_for(
@@ -539,21 +639,22 @@ def hash_and_classify(
                         detail=keeper,
                     )
                 )
-                continue
-            keeper_index.add(phash, str(path))
-        rows.append(
-            classify_image(
-                path,
-                sha256,
-                phash,
-                by_sha,
-                by_phash,
-                out_dir,
-                rename_by_hash=rename_by_hash,
-                match_dataset=match_dataset,
-                phash_index=phash_index,
-            )
-        )
+            else:
+                if keeper_index is not None and phash:
+                    keeper_index.add(phash, str(path))
+                rows.append(
+                    classify_image(
+                        path,
+                        sha256,
+                        phash,
+                        by_sha,
+                        by_phash,
+                        out_dir,
+                        rename_by_hash=rename_by_hash,
+                        match_dataset=match_dataset,
+                        phash_index=phash_index,
+                    )
+                )
         if index % 1000 == 0:
             logger.info("Hashed images %d/%d", index, len(images))
     return rows
@@ -648,14 +749,19 @@ def run(args: argparse.Namespace, fo=None, compute_sha256=None, compute_phash=No
                 dataset_phash_index.add(digest, sample)
 
     need_phash = match_dataset or args.hamming_max is not None
-    if compute_sha256 is None or (need_phash and compute_phash is None):
+    sha_was_default = compute_sha256 is None
+    phash_was_default = compute_phash is None
+    phash_from_image = None
+    if sha_was_default or (need_phash and phash_was_default):
         media = load_update_media()
-        if compute_sha256 is None:
+        if sha_was_default:
             compute_sha256 = media.compute_sha256_hex
-        if need_phash and compute_phash is None:
+        if need_phash and phash_was_default:
             compute_phash = media.compute_phash_hex
+            phash_from_image = media.phash_hex_from_image
     if compute_phash is None:
         compute_phash = lambda _path: ""
+    builtin_io = sha_was_default and (not need_phash or phash_was_default)
 
     images = list_images(images_dir, args.recursive, args.suffixes)
     rows = hash_and_classify(
@@ -669,6 +775,9 @@ def run(args: argparse.Namespace, fo=None, compute_sha256=None, compute_phash=No
         match_dataset=match_dataset,
         hamming_max=args.hamming_max,
         phash_index=dataset_phash_index,
+        workers=args.workers,
+        builtin_io=builtin_io,
+        phash_from_image=phash_from_image,
     )
     to_write, rows, skipped_dest = plan_materialize(rows)
     report_name = args.dataset if match_dataset else FOLDER_REPORT_NAME
@@ -677,6 +786,7 @@ def run(args: argparse.Namespace, fo=None, compute_sha256=None, compute_phash=No
     print(f"mode={'dry-run' if args.dry_run else 'write'}")
     print(f"dataset={args.dataset or 'none'}")
     print(f"hamming_max={'off' if args.hamming_max is None else args.hamming_max}")
+    print(f"workers={args.workers}")
     print(f"scanned={len(images)}")
     print(f"new={count_status(rows, STATUS_NEW)}")
     print(f"exact_dup={count_status(rows, STATUS_EXACT)}")

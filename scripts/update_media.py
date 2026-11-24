@@ -156,22 +156,27 @@ def compute_sha256_hex(file_path: Path) -> str:
     return digest.hexdigest()
 
 
-def compute_phash_hex(file_path: Path) -> str:
-    """Return a 64-bit DCT pHash, matching ImageHash's default phash.
+def phash_hex_from_image(image: Image.Image) -> str:
+    """Return a 64-bit DCT pHash for an already opened image.
 
     Grayscale -> 32x32 Lanczos -> unnormalized 2D DCT-II -> top-left
     8x8 coefficients (including DC) -> threshold at their median.
     Bits are packed in row-major order into 16 lowercase hex characters.
     """
-    with Image.open(file_path) as image:
-        gray = image.convert("L").resize((32, 32), Image.Resampling.LANCZOS)
-        pixels = np.asarray(gray, dtype=float)
+    gray = image.convert("L").resize((32, 32), Image.Resampling.LANCZOS)
+    pixels = np.asarray(gray, dtype=float)
     low_frequency = dct(dct(pixels, axis=0), axis=1)[:8, :8]
     bits = low_frequency > np.median(low_frequency)
     value = 0
     for bit in bits.flat:
         value = (value << 1) | int(bit)
     return f"{value:016x}"
+
+
+def compute_phash_hex(file_path: Path) -> str:
+    """Return a 64-bit DCT pHash, matching ImageHash's default phash."""
+    with Image.open(file_path) as image:
+        return phash_hex_from_image(image)
 
 
 def phash_is_current(sample: fo.Sample) -> bool:

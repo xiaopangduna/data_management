@@ -51,12 +51,16 @@ def test_cli_defaults():
     assert args.suffixes == check.IMAGE_SUFFIXES
     assert args.recursive is True
     assert args.hamming_max is None
+    assert args.workers == check.DEFAULT_WORKERS
     assert not args.dry_run
     folder_only = check.parse_args(["--images-dir", "/images", "--out-dir", "/out"])
     assert folder_only.dataset is None
     assert folder_only.hamming_max is None
     base = ["--dataset", "demo", "--images-dir", "/images", "--out-dir", "/out"]
     assert check.parse_args(base + ["--hamming-max", "8"]).hamming_max == 8
+    assert check.parse_args(base + ["--workers", "4"]).workers == 4
+    with pytest.raises(SystemExit):
+        check.parse_args(base + ["--workers", "0"])
     with pytest.raises(SystemExit):
         check.parse_args(base + ["--hamming-max", "-1"])
     with pytest.raises(SystemExit):
@@ -500,3 +504,68 @@ def test_dataset_hamming_radius_matches_nearby_phash(tmp_path):
     assert hit["status"] == "near_dup"
     assert hit["sample_ids"] == "s1"
     assert hit["sample_filepaths"] == "/ds/near.jpg"
+
+
+def test_workers_keep_path_order(tmp_path):
+    images_dir = tmp_path / "images"
+    out_dir = tmp_path / "out"
+    first = save_rgb(images_dir / "a.jpg", (255, 0, 0))
+    near = save_rgb(images_dir / "b.jpg", (0, 255, 0))
+    duplicate = images_dir / "c.jpg"
+    duplicate.write_bytes(first.read_bytes())
+    later = save_rgb(images_dir / "d.jpg", (0, 0, 255))
+    table = {
+        first: "0000000000000000",
+        near: "0000000000000001",
+        duplicate: "0000000000000001",
+        later: "0000000000000003",
+    }
+    rows = check.hash_and_classify(
+        [first, near, duplicate, later],
+        {},
+        {},
+        out_dir,
+        lambda path: sha(path.read_bytes()),
+        lambda path: table[path],
+        rename_by_hash=False,
+        match_dataset=False,
+        hamming_max=1,
+        workers=4,
+    )
+    assert [row["status"] for row in rows] == ["new", "batch_near", "batch_dup", "new"]
+    assert rows[1]["detail"] == str(first)
+    assert rows[2]["detail"] == str(first)
+
+
+def test_builtin_io_hashes_bytes_once_and_keeps_order(tmp_path):
+    images_dir = tmp_path / "images"
+    first = save_rgb(images_dir / "a.jpg", (255, 0, 0))
+    second = save_rgb(images_dir / "b.jpg", (0, 255, 0))
+    seen: list[tuple[int, int]] = []
+
+    def phash_from_image(image: Image.Image) -> str:
+        seen.append(image.size)
+        return "0000000000000000"
+
+    def unused(_path: Path) -> str:
+        raise AssertionError("builtin io should not call path hashers")
+
+    rows = check.hash_and_classify(
+        [first, second],
+        {},
+        {},
+        tmp_path / "out",
+        unused,
+        unused,
+        rename_by_hash=False,
+        match_dataset=False,
+        hamming_max=0,
+        workers=2,
+        builtin_io=True,
+        phash_from_image=phash_from_image,
+    )
+    assert rows[0]["sha256"] == sha(first.read_bytes())
+    assert rows[1]["sha256"] == sha(second.read_bytes())
+    assert [row["status"] for row in rows] == ["new", "batch_near"]
+    assert rows[1]["detail"] == str(first)
+    assert seen == [(8, 8), (8, 8)]
