@@ -8,7 +8,6 @@ filepaths, detections, or tags. Does not create or delete datasets.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import logging
 import sys
 import warnings
@@ -21,19 +20,21 @@ warnings.filterwarnings(
 )
 
 import fiftyone as fo
-import numpy as np
-from scipy.fftpack import dct
 from PIL import Image
+
+from data_management.media_hash import (
+    PHASH_ALGORITHM,
+    compute_phash_hex,
+    compute_sha256_hex,
+    phash_hex_from_image,
+)
 
 logger = logging.getLogger(__name__)
 
-SUPPORTED_HASH_TYPES = frozenset({"sha256", "phash"})
 SHA256_FIELD = "sha256"
 PHASH_FIELD = "phash"
 PHASH_ALGORITHM_FIELD = "phash_algorithm"
-PHASH_ALGORITHM = "phash-dct-64-v1"
 LOG_INTERVAL = 2000
-SHA256_CHUNK_SIZE = 1024 * 1024
 
 
 def nonempty(value: str) -> str:
@@ -62,17 +63,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Existing FiftyOne dataset name.",
     )
     parser.add_argument(
-        "--hashes",
-        default="sha256,phash",
-        help="Comma-separated: sha256, phash, or none.",
-    )
-    parser.add_argument(
-        "--metadata",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Compute FiftyOne metadata (use --no-metadata to skip).",
-    )
-    parser.add_argument(
         "--overwrite",
         action="store_true",
         help="Recompute fields that already have values.",
@@ -83,29 +73,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Count work only; do not write fields.",
     )
     return parser.parse_args(argv)
-
-
-def parse_hash_types(raw_hash_types: str) -> list[str]:
-    """Split and validate ``--hashes``.
-
-    Args:
-        raw_hash_types: Comma-separated hash names, or ``none``.
-
-    Returns:
-        Hash type names to compute.
-
-    Raises:
-        ValueError: If a name is not supported.
-    """
-    stripped = raw_hash_types.strip()
-    if stripped.lower() in {"", "none"}:
-        return []
-    hash_types = [part.strip() for part in stripped.split(",") if part.strip()]
-    unsupported = sorted(set(hash_types) - SUPPORTED_HASH_TYPES)
-    if unsupported:
-        supported = ", ".join(sorted(SUPPORTED_HASH_TYPES))
-        raise ValueError(f"Unsupported --hashes {unsupported}; allowed: {supported}, none")
-    return hash_types
 
 
 def sample_field_is_filled(sample: fo.Sample, field_name: str) -> bool:
@@ -137,48 +104,6 @@ def metadata_is_filled(sample: fo.Sample) -> bool:
     return metadata is not None and getattr(metadata, "width", None) is not None
 
 
-def compute_sha256_hex(file_path: Path) -> str:
-    """Hash file bytes with SHA-256.
-
-    Args:
-        file_path: Path to the image file.
-
-    Returns:
-        Lowercase hex digest.
-    """
-    digest = hashlib.sha256()
-    with file_path.open("rb") as handle:
-        while True:
-            chunk = handle.read(SHA256_CHUNK_SIZE)
-            if not chunk:
-                break
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def phash_hex_from_image(image: Image.Image) -> str:
-    """Return a 64-bit DCT pHash for an already opened image.
-
-    Grayscale -> 32x32 Lanczos -> unnormalized 2D DCT-II -> top-left
-    8x8 coefficients (including DC) -> threshold at their median.
-    Bits are packed in row-major order into 16 lowercase hex characters.
-    """
-    gray = image.convert("L").resize((32, 32), Image.Resampling.LANCZOS)
-    pixels = np.asarray(gray, dtype=float)
-    low_frequency = dct(dct(pixels, axis=0), axis=1)[:8, :8]
-    bits = low_frequency > np.median(low_frequency)
-    value = 0
-    for bit in bits.flat:
-        value = (value << 1) | int(bit)
-    return f"{value:016x}"
-
-
-def compute_phash_hex(file_path: Path) -> str:
-    """Return a 64-bit DCT pHash, matching ImageHash's default phash."""
-    with Image.open(file_path) as image:
-        return phash_hex_from_image(image)
-
-
 def phash_is_current(sample: fo.Sample) -> bool:
     """Legacy/unversioned hashes must be recomputed, even without overwrite."""
     if not sample_field_is_filled(sample, PHASH_FIELD):
@@ -188,18 +113,11 @@ def phash_is_current(sample: fo.Sample) -> bool:
     return sample[PHASH_ALGORITHM_FIELD] == PHASH_ALGORITHM
 
 
-def count_enrichment_work(
-    dataset: fo.Dataset,
-    hash_types: list[str],
-    compute_metadata: bool,
-    overwrite: bool,
-) -> dict[str, int]:
+def count_enrichment_work(dataset: fo.Dataset, overwrite: bool) -> dict[str, int]:
     """Count samples that would be updated.
 
     Args:
         dataset: Existing dataset.
-        hash_types: Hash fields to consider.
-        compute_metadata: Whether metadata is requested.
         overwrite: Whether filled fields would be recomputed.
 
     Returns:
@@ -216,11 +134,11 @@ def count_enrichment_work(
         if not Path(sample.filepath).is_file():
             counts["missing_files"] += 1
             continue
-        if "sha256" in hash_types and (overwrite or not sample_field_is_filled(sample, SHA256_FIELD)):
+        if overwrite or not sample_field_is_filled(sample, SHA256_FIELD):
             counts[SHA256_FIELD] += 1
-        if "phash" in hash_types and (overwrite or not phash_is_current(sample)):
+        if overwrite or not phash_is_current(sample):
             counts[PHASH_FIELD] += 1
-        if compute_metadata and (overwrite or not metadata_is_filled(sample)):
+        if overwrite or not metadata_is_filled(sample):
             counts["metadata"] += 1
     return counts
 
@@ -228,15 +146,13 @@ def count_enrichment_work(
 def enrich_sample_hashes(
     sample: fo.Sample,
     file_path: Path,
-    hash_types: list[str],
     overwrite: bool,
 ) -> tuple[list[str], int]:
-    """Write hash fields onto one sample.
+    """Write sha256 and phash onto one sample.
 
     Args:
         sample: Sample to update.
         file_path: Image path on disk.
-        hash_types: Requested hash kinds.
         overwrite: Recompute existing values.
 
     Returns:
@@ -244,7 +160,7 @@ def enrich_sample_hashes(
     """
     written: list[str] = []
     failures = 0
-    if "sha256" in hash_types and (overwrite or not sample_field_is_filled(sample, SHA256_FIELD)):
+    if overwrite or not sample_field_is_filled(sample, SHA256_FIELD):
         try:
             sample[SHA256_FIELD] = compute_sha256_hex(file_path)
             written.append(SHA256_FIELD)
@@ -253,7 +169,7 @@ def enrich_sample_hashes(
             logger.warning(
                 "sha256 failed sample=%s path=%s: %s", sample.id, file_path, error
             )
-    if "phash" in hash_types and (overwrite or not phash_is_current(sample)):
+    if overwrite or not phash_is_current(sample):
         try:
             sample[PHASH_FIELD] = compute_phash_hex(file_path)
             sample[PHASH_ALGORITHM_FIELD] = PHASH_ALGORITHM
@@ -266,16 +182,11 @@ def enrich_sample_hashes(
     return written, failures
 
 
-def enrich_dataset(
-    dataset: fo.Dataset,
-    hash_types: list[str],
-    overwrite: bool,
-) -> tuple[int, int, int]:
+def enrich_dataset(dataset: fo.Dataset, overwrite: bool) -> tuple[int, int, int]:
     """Compute hashes for samples that need them.
 
     Args:
         dataset: Existing dataset.
-        hash_types: Requested hash kinds.
         overwrite: Recompute existing values.
 
     Returns:
@@ -290,7 +201,7 @@ def enrich_dataset(
             missing_count += 1
             logger.warning("Missing file: %s", file_path)
             continue
-        written, failures = enrich_sample_hashes(sample, file_path, hash_types, overwrite)
+        written, failures = enrich_sample_hashes(sample, file_path, overwrite)
         failure_count += failures
         if written:
             updated_count += 1
@@ -301,8 +212,6 @@ def enrich_dataset(
 
 def print_enrich_report(
     dataset_name: str,
-    hash_types: list[str],
-    compute_metadata: bool,
     overwrite: bool,
     dry_run: bool,
     counts: dict[str, int],
@@ -311,16 +220,12 @@ def print_enrich_report(
 
     Args:
         dataset_name: Dataset name.
-        hash_types: Hash kinds requested.
-        compute_metadata: Whether metadata was requested.
         overwrite: Whether existing values are replaced.
         dry_run: Whether nothing was written.
         counts: Work counters.
     """
     print(f"mode={'dry-run' if dry_run else 'enrich'}")
     print(f"dataset={dataset_name}")
-    print(f"hashes={','.join(hash_types) if hash_types else 'none'}")
-    print(f"metadata={compute_metadata}")
     print(f"overwrite={overwrite}")
     print(f"samples={counts['samples']}")
     print(f"sha256_to_write={counts[SHA256_FIELD]}")
@@ -329,33 +234,22 @@ def print_enrich_report(
     print(f"missing_files={counts['missing_files']}")
 
 
-def run_enrich(
-    dataset: fo.Dataset,
-    hash_types: list[str],
-    compute_metadata: bool,
-    overwrite: bool,
-) -> None:
-    """Write metadata and hashes onto ``dataset``.
+def run_enrich(dataset: fo.Dataset, overwrite: bool) -> None:
+    """Write metadata, sha256, and phash onto ``dataset``.
 
     Args:
         dataset: Existing dataset.
-        hash_types: Hash kinds to compute.
-        compute_metadata: Whether to run ``compute_metadata``.
         overwrite: Recompute existing values.
     """
-    print(f"mode=enrich")
+    print("mode=enrich")
     print(f"dataset={dataset.name}")
     print(f"samples={len(dataset)}")
-    if compute_metadata:
-        logger.info("Computing metadata overwrite=%s", overwrite)
-        dataset.compute_metadata(overwrite=overwrite, skip_failures=True)
-    if hash_types:
-        updated_count, missing_count, failure_count = enrich_dataset(
-            dataset, hash_types, overwrite
-        )
-        print(f"hash_samples_updated={updated_count}")
-        print(f"hash_missing_files={missing_count}")
-        print(f"hash_failures={failure_count}")
+    logger.info("Computing metadata overwrite=%s", overwrite)
+    dataset.compute_metadata(overwrite=overwrite, skip_failures=True)
+    updated_count, missing_count, failure_count = enrich_dataset(dataset, overwrite)
+    print(f"hash_samples_updated={updated_count}")
+    print(f"hash_missing_files={missing_count}")
+    print(f"hash_failures={failure_count}")
     dataset.save()
     print("enrich_done=true")
 
@@ -374,24 +268,15 @@ def main(argv: list[str] | None = None) -> int:
         format="%(asctime)s [%(levelname)7s] %(name)s:%(lineno)d - %(message)s",
     )
     args = parse_args(argv)
-    try:
-        hash_types = parse_hash_types(args.hashes)
-    except ValueError as error:
-        logger.error("%s", error)
-        return 1
     if not fo.dataset_exists(args.dataset):
         logger.error("Dataset does not exist: %s", args.dataset)
         return 1
     dataset = fo.load_dataset(args.dataset)
     if args.dry_run:
-        counts = count_enrichment_work(
-            dataset, hash_types, args.metadata, args.overwrite
-        )
-        print_enrich_report(
-            args.dataset, hash_types, args.metadata, args.overwrite, True, counts
-        )
+        counts = count_enrichment_work(dataset, args.overwrite)
+        print_enrich_report(args.dataset, args.overwrite, True, counts)
         return 0
-    run_enrich(dataset, hash_types, args.metadata, args.overwrite)
+    run_enrich(dataset, args.overwrite)
     return 0
 
 

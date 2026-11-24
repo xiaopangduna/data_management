@@ -222,14 +222,64 @@ uv run scripts/yolo_dir_to_box_crop_csv.py --data-root /home/huangwenhua/project
 ## 流程
 
 ```
-导入 → 补哈希/尺寸 → 去重 → 导出标注 → 写回标注 → 导出 YOLO 训练
+图片门禁 → 导入图片 → 去重 → 导出标注 → 写回标注 → 导出 YOLO 训练
 ```
 
-### Step 1：导入 FiftyOne
+新图走 `import_images.py`，入库时已经写入 `sha256`、`phash`、`metadata`。`update_media.py` 是可选项，只补更早入库的样本，以及 `import_yolo.py` 导入的图。
 
-库不存在则创建；已有 `filepath` 跳过。不拷贝图片。
+### 图片门禁
 
-**YOLO 叶子目录**（`images/train` + 可选 `labels/train`，不递归、不读 `dataset.yaml`）：
+任何新图先过图片门禁，再把 `new/` 交给 Step 1。不传 `--dataset` 时只检查文件夹自身：损坏 → `corrupt`，内容重复第 2+ 份 → `batch_dup`，其余 → `new`。`--hamming-max N` 再按 pHash 汉明距离做文件夹内近重复：按路径顺序走，与已经保留的图距离 ≤ N 的后到图 → `batch_near`，每组留最先遇到的一张（只和已保留图比，不做连通分量，避免一串渐变帧收成一张）。传入 `--dataset` 时再对照库做 `exact_dup` / `near_dup`；此时 `--hamming-max` 把库内 pHash 从完全相同放宽到距离 ≤ N。省略该参数时行为与以前相同。默认递归、输出打平 `{sha256}{ext}`、只 copy。对照库之前，库里还没有哈希的旧样本先跑后面的可选 `update_media.py`。
+
+```bash
+# 仅检查文件夹（不连库）
+uv run python scripts/check_image_dupes.py \
+  --images-dir /path/to/candidates \
+  --out-dir /path/to/staging \
+  --dry-run
+
+# 文件夹内近重复：先看 new= 是否接近目标张数，再去掉 --dry-run
+uv run python scripts/check_image_dupes.py \
+  --images-dir /path/to/candidates \
+  --out-dir /path/to/staging \
+  --hamming-max 8 \
+  --dry-run
+
+# 对照 FiftyOne 库
+uv run python scripts/check_image_dupes.py \
+  --dataset BBM08S_head \
+  --images-dir /path/to/candidates \
+  --out-dir /path/to/staging \
+  --dry-run
+```
+
+去掉 `--dry-run` 后落到 `--out-dir`：
+
+```text
+staging/
+  new/         # Step 1：import_images --images-dir .../new
+  exact_dup/   # 与库内容完全重复
+  near_dup/    # 仅 phash 命中，人工复核
+  batch_dup/   # 候选目录内同内容的第 2+ 份
+  batch_near/  # 与已保留图的 pHash 距离不超过 --hamming-max
+  corrupt/     # 截断/损坏图
+```
+
+默认递归扫描；`--no-recursive` 只扫当前层。可用 `--suffixes .jpg,.png` 收窄扩展名；`--no-rename-by-hash` 保留原文件名。CSV：有库时 `tmp/check_image_dupes_<数据集>.csv`，无库时 `tmp/check_image_dupes_folder.csv`。
+
+### Step 1：导入图片
+
+库不存在则创建；已有 `filepath` 跳过。不拷贝图片。只扫当前层，不写框。新样本同时写入 `sha256`、`phash`、`phash_algorithm`、`metadata`。某一项读失败仍入库，记在 CSV。`--dry-run` 不读这些字段。
+
+```bash
+uv run python scripts/import_images.py \
+  --dataset BBM08S_head \
+  --images-dir /path/to/staging/new \
+  --sample-tags head,train \
+  --dry-run
+```
+
+**带标注的 YOLO 叶子目录**（`images/train` + 可选 `labels/train`，不递归、不读 `dataset.yaml`）。这条路径不写哈希，入库后用后面的可选 `update_media.py` 补。多个 split 各跑一次。
 
 ```bash
 uv run python scripts/import_yolo.py \
@@ -240,8 +290,6 @@ uv run python scripts/import_yolo.py \
   --sample-tags head,train
 ```
 
-**仅图片**（无标注）：不传 `--label-dir` / `--classes`。
-
 **YOLO 布局的 COCO**（`images/<split>/` + `labels/<split>/`，固定 COCO 80 类）：
 
 ```bash
@@ -250,11 +298,11 @@ uv run python scripts/import_coco_yolo.py \
   --dataset coco2017
 ```
 
-整库重导加 `--replace`。多个 YOLO split 各跑一次 `import_yolo.py`。
+整库重导加 `--replace`。
 
 ### 补人脸关键点
 
-图片已经在库里。先按图片 SHA-256 对应样本的 `sha256`。对不上的再按完全相同的 `phash` 对应。一个哈希对应多张样本，或这份 JSON 里多张图哈希相同，就跳过。不看文件名，不改路径，不新建样本。库须先跑过 `update_media.py`。框追加为 `ground_truth` 里的 `kpt_face`：有 `face_box` 用它，没有则用 COCO `bbox` 保底。42 个点写入 `keypoints`，同一张脸共用一个 instance。已有的 `head`、`baby_face`、`baby_body` 保留。重跑只替换 `kpt_face` 和同名关键点。`--sample-tags` 加在这次写上标注的样本上，不覆盖原标签。train、val、test 各跑一次。外接矩形以后可以再改，只动 `kpt_face`。
+图片已经在库里。先按图片 SHA-256 对应样本的 `sha256`。对不上的再按完全相同的 `phash` 对应。一个哈希对应多张样本，或这份 JSON 里多张图哈希相同，就跳过。不看文件名，不改路径，不新建样本。`import_images.py` 导入的图已经有哈希；其它来源先跑可选的 `update_media.py`。框追加为 `ground_truth` 里的 `kpt_face`：有 `face_box` 用它，没有则用 COCO `bbox` 保底。42 个点写入 `keypoints`，同一张脸共用一个 instance。已有的 `head`、`baby_face`、`baby_body` 保留。重跑只替换 `kpt_face` 和同名关键点。`--sample-tags` 加在这次写上标注的样本上，不覆盖原标签。train、val、test 各跑一次。外接矩形以后可以再改，只动 `kpt_face`。
 
 68 点的 `coco_1015` 走另一个字段 `keypoints_68`，框仍是 `kpt_face`。这张图的另一套点里已经有 `kpt_face` 时，框保持不动，只补点。用名字已经改成 68 个的 `instance_*_68.json`。原始 69 个名字的 JSON 会被拒绝。点按坐标原样写入，68 到 42 的映射留在训练配置里。
 
@@ -280,15 +328,18 @@ uv run python scripts/update_face_keypoints.py \
 
 JSON 里有、库里没有的文件名写入 `tmp/update_face_keypoints_<数据集>.csv`。样本已有 `metadata` 且和 JSON 宽高不同时，绝对坐标若落在 `metadata` 范围内，按 `metadata` 换算；超出则跳过。
 
-### Step 2：补哈希与尺寸
+### 可选：补哈希与尺寸
+
+`import_images.py` 新导入的图已经有这些字段，跳过这一步。更早入库的样本，以及 `import_yolo.py`、`import_coco_yolo.py` 导入的图，去重或按内容匹配之前先补上。
 
 ```bash
+uv run python scripts/update_media.py --dataset BBM08S_head --dry-run
 uv run python scripts/update_media.py --dataset BBM08S_head
 ```
 
-写入 `sha256`、`phash`、`metadata`。不改路径、框、tags。增量跳过已有值。
+写入 `sha256`、`phash`、`metadata`。不改路径、框、tags。增量跳过已有值。`--dry-run` 只统计缺口。`--overwrite` 重算已有值。
 
-### Step 3：去重
+### Step 2：去重
 
 不删磁盘文件。默认只打标；加 `--apply-deletes` 才从 FiftyOne 库删掉 drop 样本。
 
@@ -304,7 +355,7 @@ uv run python scripts/dedup_fiftyone.py --dataset BBM08S_head --apply-deletes
 
 App 里用 `dup_repeat_drop` / `dup_near_drop` 复核，按 `dup_group` 分组。CSV：`tmp/dedup_<数据集>*.csv`。导出默认排除 `dup_repeat_drop`、`dup_near_drop`。
 
-### Step 4：导出给 X-AnyLabeling
+### Step 3：导出给 X-AnyLabeling
 
 先在 App 给要重标的图打 tag（如 `relabel`）。导出到**独立目录**，不要写回原图目录。
 
@@ -322,9 +373,9 @@ uv run python scripts/export_xlabel.py \
 
 CVAT 的导出和写回见上文「FiftyOne 与 CVAT」。
 
-### Step 5：写回标注
+### Step 4：写回标注
 
-只替换 `--classes` 里的类；其它类不动。变更样本会打 `--sample-tags` 和 `changed`。从同一任务目录读图片和 JSON，按 `sample_id` 匹配；没有有效 ID 时再按任务图片 SHA-256 匹配。不使用 filepath / 文件名 / phash。库须先有 `sha256` 字段（`update_media.py`）。
+只替换 `--classes` 里的类；其它类不动。变更样本会打 `--sample-tags` 和 `changed`。从同一任务目录读图片和 JSON，按 `sample_id` 匹配；没有有效 ID 时再按任务图片 SHA-256 匹配。不使用 filepath / 文件名 / phash。库须先有 `sha256`：`import_images.py` 已写入，其它来源用可选的 `update_media.py`。
 
 ```bash
 uv run python scripts/update_xlabel_labels.py \
@@ -337,7 +388,7 @@ uv run python scripts/update_xlabel_labels.py \
 
 已有库要补 YOLO txt：先 `convert_yolo_to_xlabel.py` 得到任务目录，再走本脚本写回 `ground_truth`（无 `sample_id` 时依赖图片内容哈希）。
 
-### Step 6：导出 YOLO 训练
+### Step 5：导出 YOLO 训练
 
 按 tag **并集**筛样本，写出一份目录。默认排除 `dup_repeat_drop`。`--out-dir` 可以已有其它 split；本次 `--split` 对应的 `images/<split>` 和 `labels/<split>` 须为空或不存在。`dataset.yaml` 会合并已有 split。
 
@@ -478,7 +529,7 @@ uv run python scripts/export_coco_keypoints.py \
 
 ```
 scripts/
-  import_yolo.py / import_coco_yolo.py
+  import_yolo.py / import_images.py / import_coco_yolo.py
   update_media.py / update_xlabel_labels.py / update_face_keypoints.py
   dedup_fiftyone.py
   check_image_dupes.py
@@ -502,46 +553,6 @@ uv run python scripts/rename_images_by_hash.py /path/to/images
 
 需要处理各级子目录时增加 `--recursive`。扩展名会转为小写；相同内容、相同扩展名的重复图片以 `-2`、`-3` 保留。脚本不会修改标注文件或 FiftyOne 中已有的文件路径，因此应在入库前运行。
 
-## 导入前图片门禁
-
-任何新图可先过图片门禁。不传 `--dataset` 时只检查文件夹自身：损坏 → `corrupt`，内容重复第 2+ 份 → `batch_dup`，其余 → `new`。`--hamming-max N` 再按 pHash 汉明距离做文件夹内近重复：按路径顺序走，与已经保留的图距离 ≤ N 的后到图 → `batch_near`，每组留最先遇到的一张（只和已保留图比，不做连通分量，避免一串渐变帧收成一张）。传入 `--dataset` 时再对照库做 `exact_dup` / `near_dup`；此时 `--hamming-max` 把库内 pHash 从完全相同放宽到距离 ≤ N。省略该参数时行为与以前相同。默认递归、输出打平 `{sha256}{ext}`、只 copy。对库模式需先 `update_media.py`。
-
-```bash
-# 仅检查文件夹（不连库）
-uv run python scripts/check_image_dupes.py \
-  --images-dir /path/to/candidates \
-  --out-dir /path/to/staging \
-  --dry-run
-
-# 文件夹内近重复：先看 new= 是否接近目标张数，再去掉 --dry-run
-uv run python scripts/check_image_dupes.py \
-  --images-dir /path/to/candidates \
-  --out-dir /path/to/staging \
-  --hamming-max 8 \
-  --dry-run
-
-# 对照 FiftyOne 库
-uv run python scripts/check_image_dupes.py \
-  --dataset BBM08S_head \
-  --images-dir /path/to/candidates \
-  --out-dir /path/to/staging \
-  --dry-run
-```
-
-去掉 `--dry-run` 后落到 `--out-dir`：
-
-```text
-staging/
-  new/         # 可直接 import_yolo --images-dir .../new（hash 文件名）
-  exact_dup/   # 与库内容完全重复
-  near_dup/    # 仅 phash 命中，人工复核
-  batch_dup/   # 候选目录内同内容的第 2+ 份
-  batch_near/  # 与已保留图的 pHash 距离不超过 --hamming-max
-  corrupt/     # 截断/损坏图
-```
-
-默认递归扫描；`--no-recursive` 只扫当前层。可用 `--suffixes .jpg,.png` 收窄扩展名；`--no-rename-by-hash` 保留原文件名。CSV：有库时 `tmp/check_image_dupes_<数据集>.csv`，无库时 `tmp/check_image_dupes_folder.csv`。建议流程：可先无库自检 → 再对库门禁 → 只导入 `new/` → `update_media` → 必要时整库 `dedup_fiftyone`。
-
 ## 按文件名抽取
 
 名单目录只提供文件名；从若干源目录抽出重名文件，复制或软链到输出目录。不读 FiftyOne。默认按 **stem**（不含扩展名）匹配，只扫当前层；输出按源目录名分子目录，冲突不覆盖。先 `--dry-run`。
@@ -560,7 +571,7 @@ uv run python scripts/extract_by_name.py \
 
 ## 按图片内容追加 tags
 
-指定目录中的图片先按文件内容 SHA-256 匹配已有数据集。SHA-256 不在库中时，再按感知哈希 `phash` 匹配唯一的样本。只追加 sample tags，保留原标签并去重。文件名和路径不参与匹配，不导入新样本。先用 `update_media.py` 补齐库中的 `sha256` 和 `phash`。
+指定目录中的图片先按文件内容 SHA-256 匹配已有数据集。SHA-256 不在库中时，再按感知哈希 `phash` 匹配唯一的样本。只追加 sample tags，保留原标签并去重。文件名和路径不参与匹配，不导入新样本。`import_images.py` 导入的图已经有哈希；其它来源先用可选的 `update_media.py` 补齐 `sha256` 和 `phash`。
 
 ```bash
 uv run python scripts/update_tags.py \

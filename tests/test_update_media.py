@@ -3,6 +3,7 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
 from PIL import Image
 
 ROOT = Path(__file__).parents[1]
@@ -18,6 +19,15 @@ def load_script():
 
 
 media = load_script()
+
+
+def test_parse_args_always_fills_media_fields():
+    args = media.parse_args(["--dataset", "demo", "--dry-run", "--overwrite"])
+    assert args.dataset == "demo"
+    assert args.dry_run is True
+    assert args.overwrite is True
+    with pytest.raises(SystemExit):
+        media.parse_args(["--dataset", "demo", "--hashes", "sha256"])
 
 
 class FakeSample(dict):
@@ -48,9 +58,7 @@ def test_phash_truncated_image_is_skipped(tmp_path):
     bad.write_bytes(data[: max(40, len(data) // 4)])
 
     sample = FakeSample()
-    written, failures = media.enrich_sample_hashes(
-        sample, bad, ["sha256", "phash"], overwrite=False
-    )
+    written, failures = media.enrich_sample_hashes(sample, bad, overwrite=False)
     assert failures == 1
     assert written == ["sha256"]
     assert sample["sha256"]

@@ -52,7 +52,7 @@ IMAGE_SUFFIXES = frozenset(
     {".bmp", ".gif", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"}
 )
 MISSING_SHA256_MSG = (
-    "Dataset missing sha256; run scripts/update_media.py --hashes sha256 first"
+    "Dataset missing sha256; run scripts/update_media.py first"
 )
 ISSUE_COLUMNS = (
     "issue",
