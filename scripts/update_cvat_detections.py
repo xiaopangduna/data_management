@@ -1,6 +1,6 @@
-"""Update FiftyOne labels from a CVAT annotation run, replacing only the requested classes.
+"""Update FiftyOne detections from a CVAT annotation run, replacing only the requested labels.
 
-Boxes whose labels are outside ``--classes`` are restored from the dataset
+Boxes whose labels are outside ``--labels`` are restored from the dataset
 snapshot taken before the download. Labels starting with ``kpt`` are refused.
 Samples whose requested boxes or CVAT attribute values changed gain
 ``--sample-tags`` and ``changed``. The ``cvat_<anno-key>`` tag from export is
@@ -39,9 +39,9 @@ def name_list(value: str) -> list[str]:
     return names
 
 
-def reject_kpt_classes(classes: list[str]) -> None:
+def reject_kpt_labels(labels: list[str]) -> None:
     """Keep keypoint boxes out of the rectangle pullback."""
-    blocked = [name for name in classes if name.startswith("kpt")]
+    blocked = [name for name in labels if name.startswith("kpt")]
     if blocked:
         joined = ", ".join(blocked)
         raise ValueError(
@@ -56,7 +56,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--dataset", required=True, type=nonempty)
     parser.add_argument("--anno-key", required=True, type=nonempty)
     parser.add_argument(
-        "--classes",
+        "--labels",
         required=True,
         type=name_list,
         help="Detection labels replaced by the CVAT result. Other labels are kept.",
@@ -340,8 +340,8 @@ def apply_load(
 
 
 def run(args: argparse.Namespace) -> int:
-    """Download one annotation run and merge the requested classes into FiftyOne."""
-    reject_kpt_classes(args.classes)
+    """Download one annotation run and merge the requested labels into FiftyOne."""
+    reject_kpt_labels(args.labels)
     if not fo.dataset_exists(args.dataset):
         raise ValueError(f"Dataset does not exist: {args.dataset}")
     dataset = fo.load_dataset(args.dataset)
@@ -360,7 +360,7 @@ def run(args: argparse.Namespace) -> int:
             "dataset": args.dataset,
             "anno_key": args.anno_key,
             "label_field": label_field,
-            "classes": ",".join(args.classes),
+            "labels": ",".join(args.labels),
             "attributes": ",".join(attribute_names),
             "sample_tags": ",".join(args.sample_tags),
             "samples": len(sample_ids),
@@ -387,7 +387,7 @@ def run(args: argparse.Namespace) -> int:
         sample_ids,
         before,
         label_field,
-        set(args.classes),
+        set(args.labels),
         args.sample_tags,
         attribute_names,
     )

@@ -72,14 +72,14 @@ export FIFTYONE_CVAT_PASSWORD='...'
 
 ## 框
 
-按 sample tags 选出要改的图，把 `--classes` 里已有的框发到 CVAT。其它类别留在库里，不上传。`kpt` 开头的框不走这里，用下面的关键点命令。CVAT 单次上传不能超过 1 GB，并且一个请求里每张图都会占一个打开的文件。脚本按文件大小和张数把这一批切成多个任务，每个任务控制在 800 MB、512 张以内。这些任务共用一个项目和一个 `--anno-key`。第一个任务的名字是 `--anno-key`，后面是 `<anno-key>_1`、`<anno-key>_2`。`--project-name` 默认等于 `--dataset`，项目里的类别必须和 `--classes` 一致。`--anno-key` 不能重复，成功后样本会打上 `cvat_<anno-key>`。
+按 sample tags 选出要改的图，把 `--labels` 里已有的框发到 CVAT。其它 label 留在库里，不上传。`kpt` 开头的框不走这里，用下面的关键点命令。CVAT 单次上传不能超过 1 GB，并且一个请求里每张图都会占一个打开的文件。脚本按文件大小和张数把这一批切成多个任务，每个任务控制在 800 MB、512 张以内。这些任务共用一个项目和一个 `--anno-key`。第一个任务的名字是 `--anno-key`，后面是 `<anno-key>_1`、`<anno-key>_2`。`--project-name` 默认等于 `--dataset`，项目里的 label 必须和 `--labels` 一致。`--anno-key` 不能重复，成功后样本会打上 `cvat_<anno-key>`。
 
 ```bash
-uv run python scripts/export_cvat.py \
+uv run python scripts/export_cvat_detections.py \
   --dataset BBM08S_head \
   --sample-tags relabel \
   --anno-key cvat_head_261012 \
-  --classes baby_head,adult_head \
+  --labels head \
   --dry-run
 ```
 
@@ -87,19 +87,19 @@ uv run python scripts/export_cvat.py \
 
 ## 预标注
 
-打开每个任务，选 **Actions → Automatic annotation**，模型选 **Head v009**。它加载单通道权重 `body_head_face/runs/detect/20261027_head_v009_v8n/weights/best.pt`，输出 `head-age_0` 和 `head-age_2`。阈值用 **0.25**。任务里只有标签 `head` 时，两个类别都只能映射到 `head`，年龄会丢掉；要保留年龄，项目里先加上这两个标签再做对应。勾选 **Clean old annotations** 会清掉刚从 FiftyOne 传上去的框。
+打开每个任务，选 **Actions → Automatic annotation**，模型选 **Head v009**。函数挂载目录 `/home/huangwenhua/project/cavt_model`，当前读取 `20261106_head_v008_v8n/weights/best.pt`，输出 `head-age_0` 和 `head-age_2`。换权重时覆盖这个文件，然后执行 `docker restart nuclio-nuclio-pth-head-v009`。阈值用 **0.25**。任务里只有标签 `head` 时，两个类别都只能映射到 `head`，年龄会丢掉；要保留年龄，项目里先加上这两个标签再做对应。勾选 **Clean old annotations** 会清掉刚从 FiftyOne 传上去的框。
 
 **Region of interest** 留空表示整张图都检测。填了 `x`、`y`、`width`、`height` 就只检测这块像素区域。这一批图的宽高必须相同，区域也必须落在每一张图里。
 
 ## 写回框
 
-标完后用同一个 `--anno-key` 写回：只替换 `--classes`。已有框改位置，删掉的框删掉，新框加上。框有变化，或这次任务带上的字段（例如 `age`）变了，样本追加 `--sample-tags` 和 `changed`。同一类别的框按位置互相配对，不按排序顺序硬比。有图像宽高时，每条边移动不超过 5 像素视为未改，用来忽略 CVAT 的像素取整。框的数量变了仍然算改过。不传 `--attributes` 时，配对上的框保留原来的字段和 label tags。配对上的框会保留原来的 `age_*` 这类 tag，方便下一步用字段覆盖。
+标完后用同一个 `--anno-key` 写回：只替换 `--labels`。已有框改位置，删掉的框删掉，新框加上。框有变化，或这次任务带上的字段（例如 `age`）变了，样本追加 `--sample-tags` 和 `changed`。同一 label 的框按位置互相配对，不按排序顺序硬比。有图像宽高时，每条边移动不超过 5 像素视为未改，用来忽略 CVAT 的像素取整。框的数量变了仍然算改过。不传 `--attributes` 时，配对上的框保留原来的字段和 label tags。配对上的框会保留原来的 `age_*` 这类 tag，方便下一步用字段覆盖。
 
 ```bash
-uv run python scripts/update_cvat_labels.py \
+uv run python scripts/update_cvat_detections.py \
   --dataset BBM08S_head \
   --anno-key cvat_head_261012 \
-  --classes baby_head,adult_head \
+  --labels baby_head,adult_head \
   --sample-tags label_cvat_261012 \
   --dry-run
 ```
@@ -152,23 +152,23 @@ uv run python scripts/update_label_attributes.py \
 ```
 
 ```bash
-uv run python scripts/export_cvat.py \
+uv run python scripts/export_cvat_detections.py \
   --dataset BBM08S_head \
   --sample-tags pred_v121_bad \
-  --classes head \
+  --labels head \
   --attributes age=0,1,2 \
   --anno-key cvat_head_261013 \
   --project-name BBM08S_head_age \
   --dry-run
 ```
 
-标完后用同一个 `--anno-key` 跑 `update_cvat_labels.py` 写回框。框变了或 `age` 变了都会打上 `changed`。
+标完后用同一个 `--anno-key` 跑 `update_cvat_detections.py` 写回框。框变了或 `age` 变了都会打上 `changed`。
 
 ```bash
-uv run python scripts/update_cvat_labels.py \
+uv run python scripts/update_cvat_detections.py \
   --dataset BBM08S_head \
   --anno-key cvat_head_261013 \
-  --classes head \
+  --labels head \
   --sample-tags label_cvat_261013 \
   --dry-run
 ```
@@ -229,7 +229,7 @@ uv run scripts/yolo_dir_to_box_crop_csv.py --data-root /home/huangwenhua/project
 
 ### 图片门禁
 
-任何新图先过图片门禁，再把 `new/` 交给 Step 1。不传 `--dataset` 时只检查文件夹自身：损坏 → `corrupt`，内容重复第 2+ 份 → `batch_dup`，其余 → `new`。`--hamming-max N` 再按 pHash 汉明距离做文件夹内近重复：按路径顺序走，与已经保留的图距离 ≤ N 的后到图 → `batch_near`，每组留最先遇到的一张（只和已保留图比，不做连通分量，避免一串渐变帧收成一张）。传入 `--dataset` 时再对照库做 `exact_dup` / `near_dup`；此时 `--hamming-max` 把库内 pHash 从完全相同放宽到距离 ≤ N。省略该参数时行为与以前相同。默认递归、输出打平 `{sha256}{ext}`、只 copy。对照库之前，库里还没有哈希的旧样本先跑后面的可选 `update_media.py`。
+任何新图先过图片门禁，再把 `new/` 交给 Step 1。不传 `--dataset` 时只检查文件夹自身：损坏 → `corrupt`，内容重复第 2+ 份 → `batch_dup`，其余 → `new`。`--hamming-max N` 再按 pHash 汉明距离做文件夹内近重复：按路径顺序走，与已经保留的图距离 ≤ N 的后到图 → `batch_near`，每组留最先遇到的一张（只和已保留图比，不做连通分量，避免一串渐变帧收成一张）。传入 `--dataset` 时再对照库做 `exact_dup` / `near_dup`；此时 `--hamming-max` 把库内 pHash 从完全相同放宽到距离 ≤ N。省略该参数时行为与以前相同。默认递归、输出打平 `{sha256}{ext}`、只 copy。默认只把 `new` 和 `corrupt` 拷进 `--out-dir`；`exact_dup`、`near_dup`、`batch_dup`、`batch_near` 仍写入 CSV，但不落盘。`--save-dupes` 才把这四种重复图一并拷贝。对照库之前，库里还没有哈希的旧样本先跑后面的可选 `update_media.py`。
 
 ```bash
 # 仅检查文件夹（不连库）
@@ -253,19 +253,19 @@ uv run python scripts/check_image_dupes.py \
   --dry-run
 ```
 
-去掉 `--dry-run` 后落到 `--out-dir`：
+去掉 `--dry-run` 后落到 `--out-dir`。默认只有 `new/` 和 `corrupt/`；`--save-dupes` 额外写出重复目录：
 
 ```text
 staging/
   new/         # Step 1：import_images --images-dir .../new
-  exact_dup/   # 与库内容完全重复
-  near_dup/    # 仅 phash 命中，人工复核
-  batch_dup/   # 候选目录内同内容的第 2+ 份
-  batch_near/  # 与已保留图的 pHash 距离不超过 --hamming-max
   corrupt/     # 截断/损坏图
+  exact_dup/   # --save-dupes：与库内容完全重复
+  near_dup/    # --save-dupes：仅 phash 命中，人工复核
+  batch_dup/   # --save-dupes：候选目录内同内容的第 2+ 份
+  batch_near/  # --save-dupes：与已保留图的 pHash 距离不超过 --hamming-max
 ```
 
-默认递归扫描；`--no-recursive` 只扫当前层。可用 `--suffixes .jpg,.png` 收窄扩展名；`--no-rename-by-hash` 保留原文件名。CSV：有库时 `tmp/check_image_dupes_<数据集>.csv`，无库时 `tmp/check_image_dupes_folder.csv`。
+默认递归扫描；`--no-recursive` 只扫当前层。可用 `--suffixes .jpg,.png` 收窄扩展名；`--no-rename-by-hash` 保留原文件名。`--save-dupes` 把重复图也拷进对应状态目录（默认不拷）。CSV：有库时 `tmp/check_image_dupes_<数据集>.csv`，无库时 `tmp/check_image_dupes_folder.csv`。
 
 ### Step 1：导入图片
 
@@ -516,7 +516,7 @@ uv run python scripts/export_coco_keypoints.py \
 - **Sample tags**（选图、排队、整图质量）：
   - 来源 / split：`head`、`train`、`val`、`test`、`train_bed` 等。导入时打上，导出 YOLO 按它们选图。
   - 工作队列：`relabel`、`review`。App 或 `update_tags.py` 打上，导出 X-AnyLabeling 或发布 CVAT 按它们选图。
-  - CVAT 批次：`cvat_<anno-key>`。`export_cvat.py` 导出成功后打上，表示这张图已在该次任务里。
+  - CVAT 批次：`cvat_<anno-key>`。`export_cvat_detections.py` 导出成功后打上，表示这张图已在该次任务里。
   - 整图去重：`dup_*`。只描述这张图要不要进训练/复核。
   - 写回批次：`label_*`、`changed`、`xlabel_checked`。X-AnyLabeling 的 `checked` 按图；写回按 `--classes` 整图替换那几类框；`changed` 表示这张图被这批 JSON 改过。
 - 命名：无前缀来源 / split / 队列；`dup_*` 去重；`label_*` 写回批次。
@@ -535,7 +535,7 @@ scripts/
   check_image_dupes.py
   export_xlabel.py / export_yolo.py / export_coco_keypoints.py
   convert_yolo_to_xlabel.py
-  export_cvat.py / update_cvat_labels.py
+  export_cvat_detections.py / update_cvat_detections.py
   update_label_attributes.py / update_tags_from_attributes.py
   extract_by_name.py
 ```

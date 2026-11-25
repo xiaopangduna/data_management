@@ -1,4 +1,4 @@
-"""CVAT export selection and class-scoped label update."""
+"""CVAT detection export and label-scoped update."""
 import importlib.util
 import sys
 from pathlib import Path
@@ -19,8 +19,8 @@ def load_script(name: str):
     return module
 
 
-export_cvat = load_script("export_cvat")
-update_cvat = load_script("update_cvat_labels")
+export_cvat = load_script("export_cvat_detections")
+update_cvat = load_script("update_cvat_detections")
 
 
 def test_publish_cli_requires_core_options():
@@ -29,11 +29,11 @@ def test_publish_cli_requires_core_options():
             "--dataset", "BBM08S_head",
             "--sample-tags", "relabel,train",
             "--anno-key", "cvat_head_261012",
-            "--classes", "baby_head,adult_head,baby_head",
+            "--labels", "baby_head,adult_head,baby_head",
         ]
     )
     assert args.sample_tags == ["relabel", "train"]
-    assert args.classes == ["baby_head", "adult_head"]
+    assert args.labels == ["baby_head", "adult_head"]
     assert args.project_name is None
     assert args.label_field == "ground_truth"
     assert not args.dry_run
@@ -47,7 +47,7 @@ def test_publish_cli_requires_core_options():
                 "--dataset", "BBM08S_head",
                 "--sample-tags", "relabel",
                 "--anno-key", "has space",
-                "--classes", "baby_head",
+                "--labels", "baby_head",
             ]
         )
 
@@ -62,20 +62,20 @@ def test_task_size_stays_within_upload_budget():
         export_cvat.task_size_for_budget([80, 10], budget=50)
 
 
-def test_kpt_classes_stay_on_the_keypoint_scripts():
+def test_kpt_labels_stay_on_the_keypoint_scripts():
     with pytest.raises(ValueError, match="export_cvat_keypoints"):
-        export_cvat.reject_kpt_classes(["head", "kpt_face"])
+        export_cvat.reject_kpt_labels(["head", "kpt_face"])
     with pytest.raises(ValueError, match="update_cvat_keypoints"):
-        update_cvat.reject_kpt_classes(["kpt_hand"])
-    export_cvat.reject_kpt_classes(["head"])
-    update_cvat.reject_kpt_classes(["baby_head"])
+        update_cvat.reject_kpt_labels(["kpt_hand"])
+    export_cvat.reject_kpt_labels(["head"])
+    update_cvat.reject_kpt_labels(["baby_head"])
 
 
-def test_project_classes_must_match_when_project_exists():
-    export_cvat.ensure_project_classes(None, ["baby_head"])
-    export_cvat.ensure_project_classes({"adult_head", "baby_head"}, ["baby_head", "adult_head"])
-    with pytest.raises(ValueError, match="differ from --classes"):
-        export_cvat.ensure_project_classes({"baby_head", "person"}, ["baby_head"])
+def test_project_labels_must_match_when_project_exists():
+    export_cvat.ensure_project_labels(None, ["baby_head"])
+    export_cvat.ensure_project_labels({"adult_head", "baby_head"}, ["baby_head", "adult_head"])
+    with pytest.raises(ValueError, match="differ from --labels"):
+        export_cvat.ensure_project_labels({"baby_head", "person"}, ["baby_head"])
 
 
 def test_select_attribute_becomes_a_dropdown():
@@ -84,7 +84,7 @@ def test_select_attribute_becomes_a_dropdown():
             "--dataset", "coco2017",
             "--sample-tags", "relabel",
             "--anno-key", "cvat_person_age",
-            "--classes", "person",
+            "--labels", "person",
             "--attributes", "age=age_0,age_2,age_0",
         ]
     )
@@ -98,7 +98,7 @@ def test_select_attribute_becomes_a_dropdown():
                 "--dataset", "coco2017",
                 "--sample-tags", "relabel",
                 "--anno-key", "cvat_person_age",
-                "--classes", "person",
+                "--labels", "person",
                 "--attributes", "age",
             ]
         )
@@ -156,7 +156,7 @@ def test_dry_run_prints_plan_without_tagging(tmp_path, capsys):
                 "--dataset", dataset_name,
                 "--sample-tags", "relabel",
                 "--anno-key", "cvat_head_261012",
-                "--classes", "baby_head",
+                "--labels", "baby_head",
                 "--dry-run",
             ]
         )
@@ -172,7 +172,7 @@ def test_dry_run_prints_plan_without_tagging(tmp_path, capsys):
         fo.delete_dataset(dataset_name)
 
 
-def test_load_merges_only_requested_classes():
+def test_load_merges_only_requested_labels():
     names = {"baby_head"}
     before = fo.Detections(detections=[
         fo.Detection(label="adult_head", bounding_box=[0.1, 0.1, 0.2, 0.2]),
@@ -318,11 +318,11 @@ def test_load_cli_requires_writeback_tags():
         [
             "--dataset", "BBM08S_head",
             "--anno-key", "cvat_head_261012",
-            "--classes", "baby_head",
+            "--labels", "baby_head",
             "--sample-tags", "label_cvat_261012",
             "--dry-run",
         ]
     )
-    assert args.classes == ["baby_head"]
+    assert args.labels == ["baby_head"]
     assert args.sample_tags == ["label_cvat_261012"]
     assert args.dry_run

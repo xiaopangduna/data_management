@@ -48,6 +48,7 @@ def test_cli_defaults():
     assert args.images_dir == Path("/images")
     assert args.out_dir == Path("/out")
     assert args.rename_by_hash is True
+    assert args.save_dupes is False
     assert args.suffixes == check.IMAGE_SUFFIXES
     assert args.recursive is True
     assert args.hamming_max is None
@@ -57,6 +58,8 @@ def test_cli_defaults():
     assert folder_only.dataset is None
     assert folder_only.hamming_max is None
     base = ["--dataset", "demo", "--images-dir", "/images", "--out-dir", "/out"]
+    assert check.parse_args(base + ["--save-dupes"]).save_dupes is True
+    assert check.parse_args(base + ["--no-save-dupes"]).save_dupes is False
     assert check.parse_args(base + ["--hamming-max", "8"]).hamming_max == 8
     assert check.parse_args(base + ["--workers", "4"]).workers == 4
     with pytest.raises(SystemExit):
@@ -179,9 +182,31 @@ def test_destination_hash_flat_and_dest_exists(tmp_path):
             canonical_sha256_name=f"{digest}.jpg",
         )
     ]
-    to_write, rows, skipped = check.plan_materialize(rows)
-    assert not to_write and skipped == 1
+    to_write, rows, skipped, skipped_dupes = check.plan_materialize(rows)
+    assert not to_write and skipped == 1 and skipped_dupes == 0
     assert rows[0]["issue"] == "dest_exists"
+
+
+def test_plan_materialize_skips_dupes_unless_requested(tmp_path):
+    source = save_rgb(tmp_path / "a.jpg", (1, 2, 3))
+    new_dest = tmp_path / "out" / "new" / "a.jpg"
+    dup_dest = tmp_path / "out" / "exact_dup" / "a.jpg"
+    rows = [
+        check.empty_row(source, status="new", out_filepath=str(new_dest)),
+        check.empty_row(
+            source, status="exact_dup", out_filepath=str(dup_dest), detail="keep"
+        ),
+    ]
+    to_write, rows, skipped_dest, skipped_dupes = check.plan_materialize(rows)
+    assert to_write == [(source, new_dest)]
+    assert skipped_dest == 0 and skipped_dupes == 1
+    assert rows[1]["out_filepath"] == str(dup_dest)
+    assert rows[1]["detail"] == "keep"
+    to_write, _rows, skipped_dest, skipped_dupes = check.plan_materialize(
+        rows, save_dupes=True
+    )
+    assert to_write == [(source, new_dest), (source, dup_dest)]
+    assert skipped_dest == 0 and skipped_dupes == 0
 
 
 def test_corrupt_truncated_image(tmp_path):
@@ -328,9 +353,33 @@ def test_run_copies_and_dry_run(tmp_path, monkeypatch, capsys):
     exact_dest = out_dir / "exact_dup" / f"{named_sha(images_dir / 'exact.jpg')}.jpg"
     near_dest = out_dir / "near_dup" / f"{named_sha(images_dir / 'near.jpg')}.jpg"
     assert new_dest.is_file() and not new_dest.is_symlink()
-    assert exact_dest.is_file()
-    assert near_dest.is_file()
-    assert "written=3" in capsys.readouterr().out
+    assert not exact_dest.exists()
+    assert not near_dest.exists()
+    output = capsys.readouterr().out
+    assert "written=1" in output
+    assert "save_dupes=off" in output
+    assert "skipped_dup_copies=2" in output
+
+    save_dir = tmp_path / "out_dupes"
+    save_args = check.parse_args(
+        [
+            "--dataset",
+            "demo",
+            "--images-dir",
+            str(images_dir),
+            "--out-dir",
+            str(save_dir),
+            "--save-dupes",
+        ]
+    )
+    assert check.run(save_args, fo, named_sha, named_phash) == 0
+    assert (save_dir / "new" / new_dest.name).is_file()
+    assert (save_dir / "exact_dup" / exact_dest.name).is_file()
+    assert (save_dir / "near_dup" / near_dest.name).is_file()
+    output = capsys.readouterr().out
+    assert "written=3" in output
+    assert "save_dupes=on" in output
+    assert "skipped_dup_copies=0" in output
 
 
 def test_list_images_respects_suffixes(tmp_path):
@@ -368,9 +417,24 @@ def test_folder_only_mode_no_dataset(tmp_path, monkeypatch, capsys):
     assert "corrupt=1" in output
     assert "exact_dup=0" in output and "near_dup=0" in output
     assert (tmp_path / "tmp" / "check_image_dupes_folder.csv").is_file()
+    assert "skipped_dup_copies=1" in output
     assert (out_dir / "new").is_dir()
-    assert (out_dir / "batch_dup").is_dir()
+    assert not (out_dir / "batch_dup").exists()
     assert (out_dir / "corrupt").is_dir()
+
+    save_dir = tmp_path / "out_dupes"
+    save_args = check.parse_args(
+        [
+            "--images-dir",
+            str(images_dir),
+            "--out-dir",
+            str(save_dir),
+            "--save-dupes",
+        ]
+    )
+    assert check.run(save_args, fo=None, compute_sha256=lambda p: sha(p.read_bytes())) == 0
+    assert (save_dir / "batch_dup").is_dir()
+    assert "skipped_dup_copies=0" in capsys.readouterr().out
 
 
 def test_missing_fields_error(tmp_path):

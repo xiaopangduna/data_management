@@ -28,8 +28,8 @@ PIXEL_TOLERANCE = 5.0
 
 
 def _load_export_cvat():
-    path = Path(__file__).with_name("export_cvat.py")
-    spec = importlib.util.spec_from_file_location("export_cvat_boxes", path)
+    path = Path(__file__).with_name("export_cvat_detections.py")
+    spec = importlib.util.spec_from_file_location("export_cvat_detections", path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"Cannot load {path}")
     module = importlib.util.module_from_spec(spec)

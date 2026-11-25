@@ -1,7 +1,7 @@
 """Export existing detections to CVAT so people can correct them.
 
 Selects samples by sample tags, uploads the current ``--label-field`` boxes for
-``--classes``, and records the run under ``--anno-key``. Other classes stay in
+``--labels``, and records the run under ``--anno-key``. Other labels stay in
 FiftyOne and are not sent. Labels starting with ``kpt`` are refused; those boxes
 belong to the keypoint export. After a successful upload, each selected sample
 is tagged ``cvat_<anno-key>``.
@@ -46,9 +46,9 @@ def name_list(value: str) -> list[str]:
     return names
 
 
-def reject_kpt_classes(classes: list[str]) -> None:
+def reject_kpt_labels(labels: list[str]) -> None:
     """Keep keypoint boxes out of the rectangle export."""
-    blocked = [name for name in classes if name.startswith("kpt")]
+    blocked = [name for name in labels if name.startswith("kpt")]
     if blocked:
         joined = ", ".join(blocked)
         raise ValueError(
@@ -106,7 +106,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="New FiftyOne annotation run name. Also used as the CVAT task name.",
     )
     parser.add_argument(
-        "--classes",
+        "--labels",
         required=True,
         type=name_list,
         help="Detection labels sent to CVAT and available for editing.",
@@ -148,10 +148,10 @@ def resolve_project_name(dataset_name: str, project_name: str | None) -> str:
     return project_name or dataset_name
 
 
-def ensure_project_classes(existing: set[str] | None, requested: list[str]) -> None:
+def ensure_project_labels(existing: set[str] | None, requested: list[str]) -> None:
     """Require an existing CVAT project to already use exactly ``requested``.
 
-    FiftyOne adopts the existing project's labels and ignores ``--classes`` on
+    FiftyOne adopts the existing project's labels and ignores ``--labels`` on
     later uploads. Matching here keeps each export limited to the requested labels.
     """
     if existing is None or existing == set(requested):
@@ -159,8 +159,8 @@ def ensure_project_classes(existing: set[str] | None, requested: list[str]) -> N
     current = ",".join(sorted(existing))
     wanted = ",".join(requested)
     raise ValueError(
-        f"CVAT project labels ({current}) differ from --classes ({wanted}). "
-        "Use the same class list, or choose another --project-name."
+        f"CVAT project labels ({current}) differ from --labels ({wanted}). "
+        "Use the same label list, or choose another --project-name."
     )
 
 
@@ -208,7 +208,7 @@ def project_label_names(url: str, username: str, password: str, project_name: st
 
 def ensure_project_attributes(
     existing: dict[str, set[str]] | None,
-    classes: list[str],
+    labels: list[str],
     attributes: dict[str, dict],
 ) -> None:
     """Require an existing project to already define each requested box field.
@@ -219,10 +219,10 @@ def ensure_project_attributes(
     if existing is None or not attributes:
         return
     missing = []
-    for class_name in classes:
-        absent = [name for name in attributes if name not in existing.get(class_name, set())]
+    for label_name in labels:
+        absent = [name for name in attributes if name not in existing.get(label_name, set())]
         if absent:
-            missing.append(f"{class_name}: {','.join(absent)}")
+            missing.append(f"{label_name}: {','.join(absent)}")
     if not missing:
         return
     detail = "; ".join(missing)
@@ -347,7 +347,7 @@ def print_report(values: dict[str, object]) -> None:
 
 def run(args: argparse.Namespace) -> int:
     """Select samples and export them to CVAT."""
-    reject_kpt_classes(args.classes)
+    reject_kpt_labels(args.labels)
     if not fo.dataset_exists(args.dataset):
         raise ValueError(f"Dataset does not exist: {args.dataset}")
     dataset = fo.load_dataset(args.dataset)
@@ -371,7 +371,7 @@ def run(args: argparse.Namespace) -> int:
             "mode": "dry-run" if args.dry_run else "export",
             "dataset": args.dataset,
             "sample_tags": ",".join(args.sample_tags),
-            "classes": ",".join(args.classes),
+            "labels": ",".join(args.labels),
             "attributes": ";".join(
                 f"{name}={','.join(spec['values'])}" for name, spec in attributes.items()
             ),
@@ -393,15 +393,15 @@ def run(args: argparse.Namespace) -> int:
     install_quiet_cvat_errors()
     url, username, password = cvat_credentials()
     existing_attributes = project_label_attributes(url, username, password, project_name)
-    existing_classes = None if existing_attributes is None else set(existing_attributes)
-    ensure_project_classes(existing_classes, args.classes)
-    ensure_project_attributes(existing_attributes, args.classes, attributes)
+    existing_labels = None if existing_attributes is None else set(existing_attributes)
+    ensure_project_labels(existing_labels, args.labels)
+    ensure_project_attributes(existing_attributes, args.labels, attributes)
     view.annotate(
         args.anno_key,
         backend="cvat",
         label_field=args.label_field,
         label_type="detections",
-        classes=args.classes,
+        classes=args.labels,
         attributes=attributes or False,
         url=url,
         username=username,

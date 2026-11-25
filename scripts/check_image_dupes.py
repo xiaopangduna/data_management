@@ -5,9 +5,10 @@ duplicates). ``--hamming-max N`` also drops a later image when its pHash is
 within Hamming distance ``N`` of an already kept image (``batch_near``).
 With ``--dataset``, also matches FiftyOne by ``sha256`` / ``phash``;
 ``--hamming-max`` widens that pHash match from an exact hash to distance <= N.
-Writes a CSV under ``tmp/`` and copies into
-``--out-dir/{new,exact_dup,near_dup,batch_dup,batch_near,corrupt}/``. Outputs use
-``{sha256}{ext}`` flat names by default. Does not modify the dataset.
+Writes a CSV under ``tmp/``. Copies ``new`` and ``corrupt`` into ``--out-dir``;
+``--save-dupes`` also copies ``exact_dup``, ``near_dup``, ``batch_dup``, and
+``batch_near``. Outputs use ``{sha256}{ext}`` flat names by default. Does not
+modify the dataset.
 """
 
 from __future__ import annotations
@@ -48,6 +49,14 @@ ALL_STATUSES = frozenset(
         STATUS_BATCH,
         STATUS_BATCH_NEAR,
         STATUS_CORRUPT,
+    }
+)
+DUP_STATUSES = frozenset(
+    {
+        STATUS_EXACT,
+        STATUS_NEAR,
+        STATUS_BATCH,
+        STATUS_BATCH_NEAR,
     }
 )
 PHASH_BITS = 64
@@ -164,6 +173,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=(
             "Threads for reading, SHA-256, and decode "
             f"(default: {DEFAULT_WORKERS}). Classification stays in path order."
+        ),
+    )
+    parser.add_argument(
+        "--save-dupes",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "Also copy exact_dup, near_dup, batch_dup, and batch_near "
+            "(default: off). new and corrupt are always copied unless --dry-run."
         ),
     )
     parser.add_argument("--dry-run", action="store_true", help="Write CSV only; do not write media.")
@@ -662,12 +680,23 @@ def hash_and_classify(
 
 def plan_materialize(
     rows: list[dict[str, str]],
-) -> tuple[list[tuple[Path, Path]], list[dict[str, str]], int]:
-    """Mark dest collisions on rows; return (source, dest) pairs still to write."""
+    *,
+    save_dupes: bool = False,
+) -> tuple[list[tuple[Path, Path]], list[dict[str, str]], int, int]:
+    """Mark dest collisions on rows; return copies still to write.
+
+    Duplicate statuses stay in the CSV with their planned ``out_filepath`` and
+    are left off the copy list unless ``save_dupes`` is set. Returns
+    ``(to_write, rows, skipped_dest, skipped_dupes)``.
+    """
     to_write: list[tuple[Path, Path]] = []
-    skipped = 0
+    skipped_dest = 0
+    skipped_dupes = 0
     for row in rows:
         if row["status"] not in ALL_STATUSES or not row["out_filepath"]:
+            continue
+        if not save_dupes and row["status"] in DUP_STATUSES:
+            skipped_dupes += 1
             continue
         source = Path(row["filepath"])
         dest = Path(row["out_filepath"])
@@ -678,10 +707,10 @@ def plan_materialize(
                 row["issue"] = f"{row['issue']};dest_exists"
             else:
                 row["issue"] = "dest_exists"
-            skipped += 1
+            skipped_dest += 1
             continue
         to_write.append((source, dest))
-    return to_write, rows, skipped
+    return to_write, rows, skipped_dest, skipped_dupes
 
 
 def apply_materialize(to_write: list[tuple[Path, Path]]) -> int:
@@ -779,13 +808,16 @@ def run(args: argparse.Namespace, fo=None, compute_sha256=None, compute_phash=No
         builtin_io=builtin_io,
         phash_from_image=phash_from_image,
     )
-    to_write, rows, skipped_dest = plan_materialize(rows)
+    to_write, rows, skipped_dest, skipped_dupes = plan_materialize(
+        rows, save_dupes=args.save_dupes
+    )
     report_name = args.dataset if match_dataset else FOLDER_REPORT_NAME
     report = write_report(report_name, rows)
 
     print(f"mode={'dry-run' if args.dry_run else 'write'}")
     print(f"dataset={args.dataset or 'none'}")
     print(f"hamming_max={'off' if args.hamming_max is None else args.hamming_max}")
+    print(f"save_dupes={'on' if args.save_dupes else 'off'}")
     print(f"workers={args.workers}")
     print(f"scanned={len(images)}")
     print(f"new={count_status(rows, STATUS_NEW)}")
@@ -799,6 +831,7 @@ def run(args: argparse.Namespace, fo=None, compute_sha256=None, compute_phash=No
         print(f"missing_phash={missing_phash}")
     print(f"planned_writes={len(to_write)}")
     print(f"skipped_dest_exists={skipped_dest}")
+    print(f"skipped_dup_copies={skipped_dupes}")
     print(f"csv_path={report}")
     if args.dry_run:
         print("written=0")
