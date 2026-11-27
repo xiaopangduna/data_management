@@ -21,19 +21,22 @@ def labels(*names):
     ])
 
 
-def test_cli_excludes_dup_drops_by_default():
+def test_cli_keeps_split_and_drops_exclude_tags():
     args = export.parse_args([
         "--dataset", "demo", "--out-dir", "out", "--sample-tags", "train",
     ])
-    assert args.exclude_tags == ["dup_repeat_drop", "dup_near_drop"]
+    assert not hasattr(args, "exclude_tags")
     assert args.split == "train"
     args = export.parse_args([
         "--dataset", "demo", "--out-dir", "out", "--sample-tags", "train",
-        "--exclude-tags", "dup_repeat_drop,dup_near",
         "--split", "train_v003",
     ])
-    assert args.exclude_tags == ["dup_repeat_drop", "dup_near"]
     assert args.split == "train_v003"
+    with pytest.raises(SystemExit):
+        export.parse_args([
+            "--dataset", "demo", "--out-dir", "out", "--sample-tags", "train",
+            "--exclude-tags", "dup_repeat_drop",
+        ])
 
 
 def test_check_output_allows_other_splits(tmp_path):
@@ -132,56 +135,59 @@ def test_tag_resolution_requires_the_exact_tag():
     explicit_zero = detection("head", "age_0")
     other = detection("face", "age_2")
     source = fo.Detections(detections=[bare, several, explicit_zero, other])
-    label, omitted = export.apply_tag_labels(source, spec)
-    assert [item.label for item in label.detections] == [
-        "head-age_0", "head-age_2", "head-age_0",
-    ]
+    label, omitted, multi = export.apply_tag_labels(source, spec)
+    assert [item.label for item in label.detections] == ["head-age_0"]
     assert omitted == 1
+    assert multi == 1
     assert bare.label == "head" and bare.tags == []
     assert several.tags == ["age_0", "age_1", "age_2", "eye_0"]
 
     wider = tag_spec("head-age_2", "head-age_10")
-    label, omitted = export.apply_tag_labels(
+    label, omitted, multi = export.apply_tag_labels(
         fo.Detections(detections=[detection("head", "age_2", "age_10")]), wider,
     )
-    assert [item.label for item in label.detections] == ["head-age_2", "head-age_10"]
+    assert label.detections == []
     assert omitted == 0
+    assert multi == 1
 
-    label, omitted = export.apply_tag_labels(
+    label, omitted, multi = export.apply_tag_labels(
         fo.Detections(detections=[detection("head", "age_1"), bare]), spec,
     )
-    assert label.detections == [] and omitted == 2
+    assert label.detections == [] and omitted == 2 and multi == 0
 
     only_adult = tag_spec("head-age_2")
-    label, omitted = export.apply_tag_labels(
+    label, omitted, multi = export.apply_tag_labels(
         fo.Detections(detections=[bare]), only_adult,
     )
-    assert label.detections == [] and omitted == 1
+    assert label.detections == [] and omitted == 1 and multi == 0
 
     eyes = export.parse_tag_classes(["head-eye_0", "head-eye_1"])
-    label, omitted = export.apply_tag_labels(
+    label, omitted, multi = export.apply_tag_labels(
         fo.Detections(detections=[detection("head", "eye_0", "eye_1"), detection("head", "age_2")]),
         eyes,
     )
-    assert [item.label for item in label.detections] == ["head-eye_0", "head-eye_1"]
+    assert label.detections == []
     assert omitted == 1
+    assert multi == 1
 
     eye_open = export.parse_tag_classes(
         ["head-eye_open_0", "head-eye_open_1", "head-eye_open_2"]
     )
-    label, omitted = export.apply_tag_labels(
+    label, omitted, multi = export.apply_tag_labels(
         fo.Detections(detections=[
+            detection("head", "eye_open_0"),
             detection("head", "eye_open_1", "eye_open_2"),
             detection("head"),
             detection("head", "eye_1"),
         ]),
         eye_open,
     )
-    assert [item.label for item in label.detections] == ["head-eye_open_1", "head-eye_open_2"]
+    assert [item.label for item in label.detections] == ["head-eye_open_0"]
     assert omitted == 2
+    assert multi == 1
 
     faces = tag_spec("head-face_frontal", "head-face_side", "head-face_head")
-    label, omitted = export.apply_tag_labels(
+    label, omitted, multi = export.apply_tag_labels(
         fo.Detections(detections=[
             detection("head", "face_frontal", "age_0"),
             detection("head", "face_side"),
@@ -192,15 +198,17 @@ def test_tag_resolution_requires_the_exact_tag():
     )
     assert [item.label for item in label.detections] == ["head-face_frontal", "head-face_side"]
     assert omitted == 1
+    assert multi == 0
 
     mixed = tag_spec("head-age_0", "baby_body")
     body = detection("baby_body", "age_2")
-    label, omitted = export.apply_tag_labels(
+    label, omitted, multi = export.apply_tag_labels(
         fo.Detections(detections=[bare, body, detection("face"), detection("head", "age_0")]),
         mixed,
     )
     assert [item.label for item in label.detections] == ["baby_body", "head-age_0"]
     assert omitted == 1
+    assert multi == 0
     assert body.label == "baby_body" and body.tags == ["age_2"]
 
 
@@ -214,6 +222,7 @@ def test_tag_export_writes_resolved_class_ids(tmp_path):
         detection("head", "age_2", box=(0.1, 0.2, 0.3, 0.4)),
         detection("head", "age_0", box=(0.5, 0.5, 0.2, 0.2)),
         detection("head", box=(0.6, 0.6, 0.1, 0.1)),
+        detection("head", "age_0", "age_2", box=(0.0, 0.0, 0.1, 0.1)),
     ])
     with export.make_exporter(output, classes, "copy", tag_export=spec) as writer:
         writer.export_sample(str(source), boxes)
@@ -270,6 +279,7 @@ def test_inspect_samples_omits_boxes_without_the_requested_tag(tmp_path):
     inspected = export.inspect_samples(samples, "ground_truth", spec)
     assert inspected["boxes"] == 1
     assert inspected["omitted_boxes"] == 2
+    assert inspected["multi_tag_boxes"] == 0
     assert inspected["negative_images"] == 1
     assert inspected["detected_classes"] == {"head-age_0"}
     assert [item.label for item in original.detections] == ["head", "head", "face"]

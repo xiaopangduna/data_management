@@ -42,8 +42,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="Folder name under images/ and labels/. Default: train.")
     parser.add_argument("--sample-tags", required=True, type=names,
                         help="Comma-separated sample tags; match ANY tag (union).")
-    parser.add_argument("--exclude-tags", type=names, default=["dup_repeat_drop", "dup_near_drop"],
-                        help="Exclude samples with ANY of these tags. Default: dup_repeat_drop,dup_near_drop.")
     parser.add_argument(
         "--classes", type=names,
         help=(
@@ -52,7 +50,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "detection.label, and the rest must appear in that box's tags. "
             "head-face_frontal and head-age_0 both use this rule. "
             "A box without a requested tag is omitted. "
-            "A box with several requested tags is written once per tag, in this order. "
+            "A box with several requested tags is omitted and counted as multi_tag_boxes. "
             "Plain names may share an export when they are not one of those labels. "
             "Omit to export every class, sorted."
         ),
@@ -97,16 +95,21 @@ def parse_tag_classes(classes: list[str] | None) -> TagExport | None:
 
 
 def apply_tag_labels(label, spec: TagExport):
-    """Copy in-scope boxes to YOLO class names. The input label is left unchanged."""
+    """Copy in-scope boxes to YOLO class names. The input label is left unchanged.
+
+    A box with no requested tag is omitted. A box with several requested tags is
+    not written. Counts are ``(omitted, multi)``.
+    """
     import fiftyone as fo
 
     if label is None:
-        return None, 0
+        return None, 0, 0
     detections = getattr(label, "detections", None)
     if not detections:
-        return label, 0
+        return label, 0, 0
     kept = []
     omitted = 0
+    multi = 0
     for detection in detections:
         if detection.label in spec.plain_labels:
             kept.append(fo.Detection(
@@ -123,17 +126,17 @@ def apply_tag_labels(label, spec: TagExport):
         if not matched:
             omitted += 1
             continue
-        kept.extend(
-            fo.Detection(label=name, bounding_box=list(detection.bounding_box))
-            for name in matched
-        )
-    return fo.Detections(detections=kept), omitted
+        if len(matched) > 1:
+            multi += 1
+            continue
+        kept.append(fo.Detection(label=matched[0], bounding_box=list(detection.bounding_box)))
+    return fo.Detections(detections=kept), omitted, multi
 
 
 def inspect_samples(samples, label_field: str, tag_export: TagExport | None) -> dict:
     """Count exportable boxes. Tag rules read label tags and do not modify samples."""
     detected_classes: set[str] = set()
-    boxes = negatives = omitted_boxes = 0
+    boxes = negatives = omitted_boxes = multi_tag_boxes = 0
     for sample in samples:
         if not Path(sample.filepath).is_file():
             raise ValueError(f"Missing image for sample {sample.id}: {sample.filepath}")
@@ -143,8 +146,9 @@ def inspect_samples(samples, label_field: str, tag_export: TagExport | None) -> 
             if not isinstance(detection.label, str) or not detection.label.strip():
                 raise ValueError(f"Empty class label for sample {sample.id}")
         if tag_export is not None:
-            labels, omitted = apply_tag_labels(labels, tag_export)
+            labels, omitted, multi = apply_tag_labels(labels, tag_export)
             omitted_boxes += omitted
+            multi_tag_boxes += multi
             detections = labels.detections if labels is not None else []
         negatives += not detections
         boxes += len(detections)
@@ -155,6 +159,7 @@ def inspect_samples(samples, label_field: str, tag_export: TagExport | None) -> 
         "boxes": boxes,
         "negative_images": negatives,
         "omitted_boxes": omitted_boxes,
+        "multi_tag_boxes": multi_tag_boxes,
     }
 
 
@@ -201,7 +206,7 @@ def make_exporter(
         def export_sample(self, image_or_path, label, metadata=None):
             self._sample_index += 1
             if tag_export is not None:
-                label, _omitted = apply_tag_labels(label, tag_export)
+                label, _omitted, _multi = apply_tag_labels(label, tag_export)
             stem = export_stem(label, classes, self._sample_index)
             image_path = Path(self.data_path) / (stem + Path(image_or_path).suffix)
             self._media_exporter.export(image_or_path, outpath=str(image_path))
@@ -239,8 +244,6 @@ def export_dataset(args: argparse.Namespace) -> dict:
     if missing_tags:
         raise ValueError(f"Unknown sample tags: {', '.join(missing_tags)}")
     view = dataset.match_tags(args.sample_tags, all=False)
-    if args.exclude_tags:
-        view = view.exclude(dataset.match_tags(args.exclude_tags, all=False))
     count = len(view)
     if not count:
         raise ValueError("No samples match the requested tags")
@@ -261,7 +264,6 @@ def export_dataset(args: argparse.Namespace) -> dict:
         "dataset": args.dataset,
         "label_field": args.label_field,
         "tags": args.sample_tags,
-        "exclude_tags": args.exclude_tags,
         "tag_matching": "union",
         "split": args.split,
         "output_dir": str(output),
@@ -274,6 +276,7 @@ def export_dataset(args: argparse.Namespace) -> dict:
     }
     if tag_export is not None:
         summary["omitted_boxes"] = inspected["omitted_boxes"]
+        summary["multi_tag_boxes"] = inspected["multi_tag_boxes"]
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     if args.dry_run:
         print("Dry run: no files written.")
