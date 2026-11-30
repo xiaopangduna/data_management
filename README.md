@@ -292,10 +292,10 @@ uv run python scripts/import_yolo.py \
 
 **仅图片**（无标注）：不传 `--label-dir` / `--classes`。
 
-**CSV 框和整数字段**（如 LFWA 73 属性）：图片须已在库中，并先 `update_media.py`。`path_img` 相对 CSV 所在目录。按文件 SHA-256 匹配，没有再按唯一 phash。框的 `label` 用该行 `class_name`；`--label` 可选，传入时覆盖。`class_id` 只校验（非负整数，同一 `class_name` 只能对应一个 id），不写入框。`attr_*` 写成框上的整数字段（去 `attr_`、小写、`-`→`_`、数字开头加 `n_`）。值可以是任意整数，不限于 0/1。`--attrs` 只更新列出的属性，可用 CSV 列名或写入后的字段名；不传则更新全部。
+**CSV 框和整数字段**（如 LFWA 73 属性）：图片须已在库中，并先 `update_media.py`。`path_img` 相对 CSV 所在目录。按文件 SHA-256 匹配，没有再按唯一 phash。框的 `label` 用该行 `class_name`；`--label` 可选，传入时覆盖。`class_id` 只校验（非负整数，同一 `class_name` 只能对应一个 id），不写入框。`attr_*` 写成框上的整数字段（去 `attr_`、小写、`-`→`_`、数字开头加 `n_`）。值可以是任意整数，不限于 0/1。`--attrs` 只更新列出的属性，可用 CSV 列名或写入后的字段名；不传则更新全部。`--attrs no_attr` 只更新框，不写属性，CSV 也可以没有 `attr_*` 列。
 
 ```bash
-uv run python scripts/update_csv_detections.py \
+uv run python scripts/update_box_and_attrs_from_csv.py \
   --dataset face \
   --csv /path/to/train_73.csv \
   --attrs Male,Asian,White \
@@ -543,7 +543,7 @@ uv run python scripts/export_coco_keypoints.py \
 ```
 scripts/
   import_yolo.py / import_images.py / import_coco_yolo.py
-  update_media.py / update_csv_detections.py / update_xlabel_labels.py / update_face_keypoints.py
+  update_media.py / update_box_and_attrs_from_csv.py / update_xlabel_labels.py / update_face_keypoints.py
   dedup_fiftyone.py
   check_image_dupes.py
   export_xlabel.py / export_yolo.py / export_coco_keypoints.py

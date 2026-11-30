@@ -6,6 +6,7 @@ SHA-256, then by unique pHash. Detection labels come from ``class_name``.
 Columns ``attr_*`` become detection integer fields after stripping the prefix,
 lowercasing, replacing ``-`` with ``_``, and prefixing ``n_`` when the name
 starts with a digit. ``--attrs`` limits which of those fields are written.
+``--attrs no_attr`` writes boxes only.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 ATTR_PREFIX = "attr_"
+NO_ATTR = "no_attr"
 CHANGED_TAG = "changed"
 DEFAULT_LABEL_FIELD = "ground_truth"
 DIGIT_PREFIX = "n_"
@@ -100,10 +102,14 @@ def tag_list(value: str) -> list[str]:
 
 
 def attr_list(value: str) -> list[str]:
-    """Parse a comma-separated list of attributes to update."""
+    """Parse attributes to update. ``no_attr`` alone selects none."""
     names = list(dict.fromkeys(part.strip() for part in value.split(",") if part.strip()))
     if not names:
         raise argparse.ArgumentTypeError("provide at least one attribute")
+    if NO_ATTR in names and names != [NO_ATTR]:
+        raise argparse.ArgumentTypeError("no_attr cannot be combined with attribute names")
+    if names == [NO_ATTR]:
+        return []
     return names
 
 
@@ -129,7 +135,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--attrs",
         type=attr_list,
         default=None,
-        help="Attributes to update, comma-separated. Accepts CSV columns (attr_Male or Male) or stored fields (male). Default: every attr_* column.",
+        help="Attributes to update, comma-separated. Accepts CSV columns (attr_Male or Male) or stored fields (male). no_attr writes boxes only. Default: every attr_* column.",
     )
     parser.add_argument(
         "--replace",
@@ -227,7 +233,7 @@ def issue_row(
     }
 
 
-def map_attr_columns(fieldnames: list[str]) -> dict[str, str]:
+def map_attr_columns(fieldnames: list[str], *, require_attrs: bool = True) -> dict[str, str]:
     """Return CSV column → detection field for ``attr_*`` headers."""
     unknown = [name for name in fieldnames if name not in KNOWN_COLUMNS and not name.startswith(ATTR_PREFIX)]
     if unknown:
@@ -235,6 +241,8 @@ def map_attr_columns(fieldnames: list[str]) -> dict[str, str]:
     missing = [name for name in REQUIRED_COLUMNS if name not in fieldnames]
     if missing:
         raise ValueError(f"Missing CSV columns: {','.join(missing)}")
+    if not require_attrs:
+        return {}
     mapping: dict[str, str] = {}
     used: dict[str, str] = {}
     for column in fieldnames:
@@ -252,9 +260,11 @@ def map_attr_columns(fieldnames: list[str]) -> dict[str, str]:
 
 
 def select_attr_columns(mapping: dict[str, str], requested: list[str] | None) -> dict[str, str]:
-    """Keep the requested attributes. ``None`` keeps every mapped column."""
-    if not requested:
+    """Keep the requested attributes. ``None`` keeps every column; empty keeps none."""
+    if requested is None:
         return mapping
+    if not requested:
+        return {}
     by_field = {field: column for column, field in mapping.items()}
     by_column = {column.lower(): column for column in mapping}
     chosen: dict[str, str] = {}
@@ -293,7 +303,10 @@ def parse_csv(
         if reader.fieldnames is None:
             raise ValueError(f"CSV has no header: {csv_path}")
         fieldnames = list(reader.fieldnames)
-        mapping = select_attr_columns(map_attr_columns(fieldnames), attrs)
+        skip_attrs = attrs is not None and not attrs
+        mapping = map_attr_columns(fieldnames, require_attrs=not skip_attrs)
+        if not skip_attrs:
+            mapping = select_attr_columns(mapping, attrs)
         has_class_id = "class_id" in fieldnames
         rows: list[CsvRow] = []
         seen_paths: dict[str, int] = {}
@@ -698,7 +711,7 @@ def apply_matches(
 def write_issues(dataset_name: str, issues: list[dict[str, str]]) -> Path:
     """Write issue rows under ``tmp/``."""
     safe_name = re.sub(r"[^\w.-]", "_", dataset_name)
-    output = Path.cwd() / "tmp" / f"update_csv_detections_{safe_name}.csv"
+    output = Path.cwd() / "tmp" / f"update_box_and_attrs_from_csv_{safe_name}.csv"
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(ISSUE_COLUMNS))
@@ -760,7 +773,7 @@ def run(args: argparse.Namespace, fo_module, compute_phash=None) -> int:
             "csv": str(args.csv),
             "label": args.label if args.label is not None else "class_name",
             "label_field": args.label_field,
-            "attr_fields": ",".join(attr_names),
+            "attr_fields": NO_ATTR if args.attrs == [] else ",".join(attr_names),
             "csv_rows": len(rows),
             "matched": len(matches),
             "sha256_hits": sha256_hits,

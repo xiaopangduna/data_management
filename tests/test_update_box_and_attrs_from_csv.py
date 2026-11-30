@@ -15,7 +15,7 @@ ROOT = Path(__file__).parents[1] / "scripts"
 
 
 def load_script():
-    spec = importlib.util.spec_from_file_location("update_csv_detections", ROOT / "update_csv_detections.py")
+    spec = importlib.util.spec_from_file_location("update_box_and_attrs_from_csv", ROOT / "update_box_and_attrs_from_csv.py")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -108,6 +108,27 @@ def test_parse_csv_keeps_requested_attrs(tmp_path):
     assert rows[0].attrs == {"male": 1, "n_5_o_clock_shadow": 2}
     with pytest.raises(ValueError, match="Unknown attributes"):
         csv_import.parse_csv(csv_path, ["Beard"])
+
+
+def test_parse_csv_no_attr_skips_attribute_columns(tmp_path):
+    csv_path = tmp_path / "train.csv"
+    write_csv(csv_path, [{"path_img": "lfw/a.jpg"}])
+    rows, mapping, issues = csv_import.parse_csv(csv_path, [])
+    assert not issues
+    assert mapping == {}
+    assert rows[0].attrs == {}
+    assert rows[0].bbox == [0.0, 0.0, 1.0, 1.0]
+
+    boxes = tmp_path / "boxes.csv"
+    boxes.write_text(
+        "path_img,class_name,cx,cy,w,h,img_w,img_h\n"
+        "lfw/a.jpg,head,0.5,0.5,1,1,8,8\n",
+        encoding="utf-8",
+    )
+    rows, mapping, issues = csv_import.parse_csv(boxes, [])
+    assert not issues and mapping == {} and rows[0].class_name == "head"
+    with pytest.raises(ValueError, match="CSV has no attr_"):
+        csv_import.parse_csv(boxes)
 
 
 def test_class_id_must_stay_consistent(tmp_path):
@@ -272,5 +293,9 @@ def test_cli_label_is_optional():
         ["--dataset", "face", "--csv", "train.csv", "--attrs", "Male, attr_Asian, male"]
     )
     assert selected.attrs == ["Male", "attr_Asian", "male"]
+    skipped = csv_import.parse_args(["--dataset", "face", "--csv", "train.csv", "--attrs", "no_attr"])
+    assert skipped.attrs == []
     with pytest.raises(SystemExit):
         csv_import.parse_args(["--dataset", "face", "--csv", "train.csv", "--attrs", " , "])
+    with pytest.raises(SystemExit):
+        csv_import.parse_args(["--dataset", "face", "--csv", "train.csv", "--attrs", "no_attr,Male"])
