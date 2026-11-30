@@ -269,7 +269,7 @@ staging/
 
 ### Step 1：导入图片
 
-库不存在则创建；已有 `filepath` 跳过。不拷贝图片。只扫当前层，不写框。新样本同时写入 `sha256`、`phash`、`phash_algorithm`、`metadata`。某一项读失败仍入库，记在 CSV。`--dry-run` 不读这些字段。
+库不存在则创建；已有 `filepath` 跳过。不拷贝图片。默认只扫当前层，`--recursive` 才进入子目录（不跟随目录软链接）。不写框。新样本同时写入 `sha256`、`phash`、`phash_algorithm`、`metadata`。某一项读失败仍入库，记在 CSV。`--dry-run` 不读这些字段。
 
 ```bash
 uv run python scripts/import_images.py \
@@ -292,13 +292,13 @@ uv run python scripts/import_yolo.py \
 
 **仅图片**（无标注）：不传 `--label-dir` / `--classes`。
 
-**CSV 框和整数字段**（如 LFWA 73 属性）：图片须已在库中，并先 `update_media.py`。`path_img` 相对 CSV 所在目录。按文件 SHA-256 匹配，没有再按唯一 phash。`--label` 先手动指定；`attr_*` 写成框上的整数字段（去 `attr_`、小写、`-`→`_`、数字开头加 `n_`）。值可以是任意整数，不限于 0/1。
+**CSV 框和整数字段**（如 LFWA 73 属性）：图片须已在库中，并先 `update_media.py`。`path_img` 相对 CSV 所在目录。按文件 SHA-256 匹配，没有再按唯一 phash。框的 `label` 用该行 `class_name`；`--label` 可选，传入时覆盖。`class_id` 只校验（非负整数，同一 `class_name` 只能对应一个 id），不写入框。`attr_*` 写成框上的整数字段（去 `attr_`、小写、`-`→`_`、数字开头加 `n_`）。值可以是任意整数，不限于 0/1。`--attrs` 只更新列出的属性，可用 CSV 列名或写入后的字段名；不传则更新全部。
 
 ```bash
 uv run python scripts/update_csv_detections.py \
   --dataset face \
   --csv /path/to/train_73.csv \
-  --label face \
+  --attrs Male,Asian,White \
   --sample-tags lfwa_train \
   --dry-run
 ```

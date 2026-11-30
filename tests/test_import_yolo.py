@@ -120,6 +120,19 @@ def test_scan_images_skips_nested_and_uses_absolute_path(tmp_path: Path):
     assert items == [(str(image), "a.jpg", "a")]
 
 
+def test_scan_images_recursive_includes_nested(tmp_path: Path):
+    leaf = tmp_path / "images"
+    nested = leaf / "batch" / "cam"
+    nested.mkdir(parents=True)
+    top = leaf / "a.jpg"
+    deep = nested / "b.png"
+    top.write_bytes(b"x")
+    deep.write_bytes(b"y")
+    items, subdirs = import_yolo.scan_images(leaf, recursive=True)
+    assert subdirs == 0
+    assert items == [(str(top), "a.jpg", "a"), (str(deep), "b.png", "b")]
+
+
 def test_scan_images_resolves_symlink(tmp_path: Path):
     real_dir = tmp_path / "real"
     real_dir.mkdir()

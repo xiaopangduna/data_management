@@ -37,13 +37,15 @@ def write_csv(path: Path, rows: list[dict[str, object]], extras: dict[str, str] 
     }
     if extras:
         attrs.update(extras)
-    fieldnames = ["path_img", "cx", "cy", "w", "h", "img_w", "img_h", *attrs]
+    fieldnames = ["path_img", "class_name", "class_id", "cx", "cy", "w", "h", "img_w", "img_h", *attrs]
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=fieldnames)
         writer.writeheader()
         for row in rows:
             record = {
                 "path_img": "lfw/a.jpg",
+                "class_name": "head",
+                "class_id": "0",
                 "cx": "0.5",
                 "cy": "0.5",
                 "w": "1",
@@ -84,6 +86,8 @@ def test_parse_csv_and_reject_unknown_column(tmp_path):
     assert mapping["attr_Male"] == "male"
     assert mapping["attr_5_o_Clock_Shadow"] == "n_5_o_clock_shadow"
     assert rows[0].attrs["n_5_o_clock_shadow"] == 2
+    assert rows[0].class_name == "head"
+    assert rows[0].class_id == 0
     assert rows[0].bbox == [0.0, 0.0, 1.0, 1.0]
     assert rows[0].filepath == image
 
@@ -93,6 +97,32 @@ def test_parse_csv_and_reject_unknown_column(tmp_path):
     bad.write_text(text.replace("attr_Male", "gender"))
     with pytest.raises(ValueError, match="Unexpected CSV columns"):
         csv_import.parse_csv(bad)
+
+
+def test_parse_csv_keeps_requested_attrs(tmp_path):
+    csv_path = tmp_path / "train.csv"
+    write_csv(csv_path, [{"path_img": "lfw/a.jpg"}])
+    rows, mapping, issues = csv_import.parse_csv(csv_path, ["Male", "n_5_o_clock_shadow"])
+    assert not issues
+    assert mapping == {"attr_Male": "male", "attr_5_o_Clock_Shadow": "n_5_o_clock_shadow"}
+    assert rows[0].attrs == {"male": 1, "n_5_o_clock_shadow": 2}
+    with pytest.raises(ValueError, match="Unknown attributes"):
+        csv_import.parse_csv(csv_path, ["Beard"])
+
+
+def test_class_id_must_stay_consistent(tmp_path):
+    csv_path = tmp_path / "train.csv"
+    write_csv(
+        csv_path,
+        [
+            {"path_img": "lfw/a.jpg", "class_name": "head", "class_id": "0"},
+            {"path_img": "lfw/b.jpg", "class_name": "head", "class_id": "1"},
+        ],
+    )
+    rows, _, issues = csv_import.parse_csv(csv_path)
+    assert [row.path_img for row in rows] == ["lfw/a.jpg"]
+    assert issues[0]["issue"] == "class_id_mismatch"
+    assert issues[0]["old"] == "0" and issues[0]["new"] == "1"
 
 
 def test_match_sha256_then_unique_phash(tmp_path):
@@ -147,8 +177,6 @@ def test_apply_creates_box_and_int_fields(tmp_path, monkeypatch, capsys):
                 dataset.name,
                 "--csv",
                 str(csv_path),
-                "--label",
-                "face",
                 "--sample-tags",
                 "lfwa_train",
             ]
@@ -171,7 +199,7 @@ def test_apply_creates_box_and_int_fields(tmp_path, monkeypatch, capsys):
         sample = dataset[sample_id]
         assert "lfwa_train" in sample.tags
         box = sample.ground_truth.detections[0]
-        assert box.label == "face"
+        assert box.label == "head"
         assert box.bounding_box == [0.0, 0.0, 1.0, 1.0]
         assert box.male == 1
         assert box.strong_nose_mouth_lines == 0
@@ -180,6 +208,12 @@ def test_apply_creates_box_and_int_fields(tmp_path, monkeypatch, capsys):
         assert sample.ground_truth.detections[0].male == 1
         captured = capsys.readouterr().out
         assert "unchanged=1" in captured
+        override = csv_import.parse_args(
+            ["--dataset", dataset.name, "--csv", str(csv_path), "--label", "face"]
+        )
+        assert csv_import.run(override, Fo, compute_phash=lambda path: "unused") == 0
+        labels = [item.label for item in dataset[sample_id].ground_truth.detections]
+        assert labels == ["head", "face"]
     finally:
         dataset.delete()
 
@@ -201,6 +235,8 @@ def test_mismatch_without_replace_skips(tmp_path):
         row = csv_import.CsvRow(
             path_img="lfw/a.jpg",
             filepath=path,
+            class_name="face",
+            class_id=0,
             bbox=[0.0, 0.0, 1.0, 1.0],
             img_w=8,
             img_h=8,
@@ -209,13 +245,13 @@ def test_mismatch_without_replace_skips(tmp_path):
         )
         match = csv_import.SampleMatch(row=row, sample_id=sample_id, via="sha256")
         created, updated, unchanged, issues = csv_import.apply_matches(
-            dataset, fo, [match], "ground_truth", "face", [], False, False
+            dataset, fo, [match], "ground_truth", None, [], False, False
         )
         assert (created, updated, unchanged) == (0, 0, 0)
         assert issues[0]["issue"] == "field_mismatch"
         assert dataset[sample_id].ground_truth.detections[0].male == 0
         created, updated, unchanged, issues = csv_import.apply_matches(
-            dataset, fo, [match], "ground_truth", "face", ["lfwa_train"], True, False
+            dataset, fo, [match], "ground_truth", None, ["lfwa_train"], True, False
         )
         assert updated == 1
         sample = dataset[sample_id]
@@ -226,9 +262,15 @@ def test_mismatch_without_replace_skips(tmp_path):
         dataset.delete()
 
 
-def test_cli_requires_label():
+def test_cli_label_is_optional():
     args = csv_import.parse_args(["--dataset", "face", "--csv", "train.csv", "--label", "face"])
     assert args.label == "face" and args.label_field == "ground_truth"
     assert args.sample_tags == [] and not args.replace
+    omitted = csv_import.parse_args(["--dataset", "face", "--csv", "train.csv"])
+    assert omitted.label is None and omitted.attrs is None
+    selected = csv_import.parse_args(
+        ["--dataset", "face", "--csv", "train.csv", "--attrs", "Male, attr_Asian, male"]
+    )
+    assert selected.attrs == ["Male", "attr_Asian", "male"]
     with pytest.raises(SystemExit):
-        csv_import.parse_args(["--dataset", "face", "--csv", "train.csv"])
+        csv_import.parse_args(["--dataset", "face", "--csv", "train.csv", "--attrs", " , "])

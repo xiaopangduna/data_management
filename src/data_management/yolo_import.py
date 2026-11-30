@@ -121,26 +121,41 @@ def list_leaf_files(directory: Path, suffixes: set[str]) -> tuple[list[Path], in
     return [directory / name for name in names], subdirs
 
 
-def scan_images(images_dir: Path) -> tuple[list[tuple[str, str, str]], int]:
-    """Return (resolved filepath, filename, stem) and ignored subdirectory count."""
+def scan_images(
+    images_dir: Path, *, recursive: bool = False
+) -> tuple[list[tuple[str, str, str]], int]:
+    """Return (resolved filepath, filename, stem) and ignored subdirectory count.
+
+    ``recursive`` walks real subdirectories and then reports no ignored
+    directories. Directory symlinks are never followed.
+    """
     logger.info("Scanning images in %s", images_dir)
     items: list[tuple[str, str, str]] = []
     seen: set[str] = set()
     subdirs = 0
-    with os.scandir(images_dir) as entries:
-        for entry in entries:
-            if entry.is_dir(follow_symlinks=False):
-                subdirs += 1
-                continue
-            if _suffix(entry.name) not in IMAGE_SUFFIXES:
-                continue
-            filepath = _dirent_filepath(entry)
-            if filepath in seen:
-                continue
-            seen.add(filepath)
-            items.append((filepath, entry.name, _stem(entry.name)))
-            if len(items) % SCAN_LOG_INTERVAL == 0:
-                logger.info("Scanned %s images", len(items))
+    pending_dirs = [images_dir]
+    while pending_dirs:
+        current = pending_dirs.pop()
+        nested: list[Path] = []
+        with os.scandir(current) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    if recursive:
+                        nested.append(Path(entry.path))
+                    else:
+                        subdirs += 1
+                    continue
+                if _suffix(entry.name) not in IMAGE_SUFFIXES:
+                    continue
+                filepath = _dirent_filepath(entry)
+                if filepath in seen:
+                    continue
+                seen.add(filepath)
+                items.append((filepath, entry.name, _stem(entry.name)))
+                if len(items) % SCAN_LOG_INTERVAL == 0:
+                    logger.info("Scanned %s images", len(items))
+        if recursive:
+            pending_dirs.extend(reversed(nested))
     logger.info("Scanned %s images", len(items))
     return items, subdirs
 

@@ -1,10 +1,11 @@
 """Write CSV boxes and integer attributes onto existing FiftyOne samples.
 
 Resolves ``path_img`` relative to the CSV directory. Matches the file by
-SHA-256, then by unique pHash. Creates or updates detections with ``--label``.
+SHA-256, then by unique pHash. Detection labels come from ``class_name``.
+``--label`` overrides that name when set. ``class_id`` is checked, not stored.
 Columns ``attr_*`` become detection integer fields after stripping the prefix,
 lowercasing, replacing ``-`` with ``_``, and prefixing ``n_`` when the name
-starts with a digit.
+starts with a digit. ``--attrs`` limits which of those fields are written.
 """
 
 from __future__ import annotations
@@ -26,6 +27,9 @@ CHANGED_TAG = "changed"
 DEFAULT_LABEL_FIELD = "ground_truth"
 DIGIT_PREFIX = "n_"
 GEOMETRY_COLUMNS = ("path_img", "cx", "cy", "w", "h", "img_w", "img_h")
+REQUIRED_COLUMNS = (*GEOMETRY_COLUMNS, "class_name")
+OPTIONAL_COLUMNS = ("class_id",)
+KNOWN_COLUMNS = (*REQUIRED_COLUMNS, *OPTIONAL_COLUMNS)
 INTEGER_PATTERN = re.compile(r"-?\d+")
 ISSUE_COLUMNS = (
     "issue",
@@ -61,6 +65,8 @@ class CsvRow:
 
     path_img: str
     filepath: Path
+    class_name: str
+    class_id: int | None
     bbox: list[float]
     img_w: int
     img_h: int
@@ -93,16 +99,24 @@ def tag_list(value: str) -> list[str]:
     return tags
 
 
+def attr_list(value: str) -> list[str]:
+    """Parse a comma-separated list of attributes to update."""
+    names = list(dict.fromkeys(part.strip() for part in value.split(",") if part.strip()))
+    if not names:
+        raise argparse.ArgumentTypeError("provide at least one attribute")
+    return names
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse CLI arguments for CSV detection import."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", required=True, type=nonempty)
-    parser.add_argument("--csv", required=True, type=Path, help="LFWA-style CSV of boxes and attr_* columns.")
+    parser.add_argument("--csv", required=True, type=Path, help="LFWA-style CSV of boxes, class_name, and attr_* columns.")
     parser.add_argument(
         "--label",
-        required=True,
+        default=None,
         type=nonempty,
-        help="Detection label to write. CSV has no class column yet.",
+        help="Optional detection label. Overrides CSV class_name when set.",
     )
     parser.add_argument("--label-field", default=DEFAULT_LABEL_FIELD, type=nonempty)
     parser.add_argument(
@@ -110,6 +124,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=tag_list,
         default=[],
         help="Optional sample tags to append on matched samples, for example lfwa_train.",
+    )
+    parser.add_argument(
+        "--attrs",
+        type=attr_list,
+        default=None,
+        help="Attributes to update, comma-separated. Accepts CSV columns (attr_Male or Male) or stored fields (male). Default: every attr_* column.",
     )
     parser.add_argument(
         "--replace",
@@ -143,6 +163,16 @@ def parse_int(value: str, column: str) -> int:
     if INTEGER_PATTERN.fullmatch(text) is None:
         raise ValueError(f"Not an integer in {column}: {value}")
     return int(text)
+
+
+def parse_class_id(value: str, present: bool) -> int | None:
+    """Parse ``class_id`` when the column exists. Absent columns stay unset."""
+    if not present:
+        return None
+    class_id = parse_int(value, "class_id")
+    if class_id < 0:
+        raise ValueError(f"class_id must be non-negative: {value}")
+    return class_id
 
 
 def parse_float(value: str, column: str) -> float:
@@ -199,10 +229,10 @@ def issue_row(
 
 def map_attr_columns(fieldnames: list[str]) -> dict[str, str]:
     """Return CSV column → detection field for ``attr_*`` headers."""
-    unknown = [name for name in fieldnames if name not in GEOMETRY_COLUMNS and not name.startswith(ATTR_PREFIX)]
+    unknown = [name for name in fieldnames if name not in KNOWN_COLUMNS and not name.startswith(ATTR_PREFIX)]
     if unknown:
         raise ValueError(f"Unexpected CSV columns: {','.join(unknown)}")
-    missing = [name for name in GEOMETRY_COLUMNS if name not in fieldnames]
+    missing = [name for name in REQUIRED_COLUMNS if name not in fieldnames]
     if missing:
         raise ValueError(f"Missing CSV columns: {','.join(missing)}")
     mapping: dict[str, str] = {}
@@ -221,7 +251,39 @@ def map_attr_columns(fieldnames: list[str]) -> dict[str, str]:
     return mapping
 
 
-def parse_csv(path: Path) -> tuple[list[CsvRow], dict[str, str], list[dict[str, str]]]:
+def select_attr_columns(mapping: dict[str, str], requested: list[str] | None) -> dict[str, str]:
+    """Keep the requested attributes. ``None`` keeps every mapped column."""
+    if not requested:
+        return mapping
+    by_field = {field: column for column, field in mapping.items()}
+    by_column = {column.lower(): column for column in mapping}
+    chosen: dict[str, str] = {}
+    missing: list[str] = []
+    for name in requested:
+        column = by_column.get(name.lower())
+        if column is None and name in by_field:
+            column = by_field[name]
+        if column is None:
+            token = name[len(ATTR_PREFIX) :] if name.lower().startswith(ATTR_PREFIX) else name
+            try:
+                field = attr_field_name(f"{ATTR_PREFIX}{token}")
+            except ValueError:
+                field = ""
+            column = by_field.get(field)
+        if column is None:
+            missing.append(name)
+            continue
+        chosen[column] = mapping[column]
+    if missing:
+        known = ", ".join(mapping.values())
+        raise ValueError(f"Unknown attributes: {', '.join(missing)}. Known fields: {known}")
+    return chosen
+
+
+def parse_csv(
+    path: Path,
+    attrs: list[str] | None = None,
+) -> tuple[list[CsvRow], dict[str, str], list[dict[str, str]]]:
     """Read rows from ``path``. Attribute columns must start with ``attr_``."""
     csv_path = path.expanduser().resolve(strict=True)
     root = csv_path.parent
@@ -230,9 +292,12 @@ def parse_csv(path: Path) -> tuple[list[CsvRow], dict[str, str], list[dict[str, 
         reader = csv.DictReader(handle)
         if reader.fieldnames is None:
             raise ValueError(f"CSV has no header: {csv_path}")
-        mapping = map_attr_columns(list(reader.fieldnames))
+        fieldnames = list(reader.fieldnames)
+        mapping = select_attr_columns(map_attr_columns(fieldnames), attrs)
+        has_class_id = "class_id" in fieldnames
         rows: list[CsvRow] = []
         seen_paths: dict[str, int] = {}
+        class_ids: dict[str, int] = {}
         for line, raw in enumerate(reader, start=2):
             path_img = (raw.get("path_img") or "").strip()
             if not path_img:
@@ -248,7 +313,12 @@ def parse_csv(path: Path) -> tuple[list[CsvRow], dict[str, str], list[dict[str, 
                 )
                 continue
             seen_paths[path_img] = line
+            class_name = (raw.get("class_name") or "").strip()
+            if not class_name:
+                issues.append(issue_row("parse_error", path_img=path_img, detail=f"line {line}: empty class_name"))
+                continue
             try:
+                class_id = parse_class_id(raw.get("class_id", ""), has_class_id)
                 bbox = center_to_xywh(
                     parse_float(raw["cx"], "cx"),
                     parse_float(raw["cy"], "cy"),
@@ -261,10 +331,28 @@ def parse_csv(path: Path) -> tuple[list[CsvRow], dict[str, str], list[dict[str, 
             except ValueError as error:
                 issues.append(issue_row("parse_error", path_img=path_img, detail=str(error)))
                 continue
+            if class_id is not None:
+                previous = class_ids.get(class_name)
+                if previous is None:
+                    class_ids[class_name] = class_id
+                elif previous != class_id:
+                    issues.append(
+                        issue_row(
+                            "class_id_mismatch",
+                            path_img=path_img,
+                            field_name="class_id",
+                            old=str(previous),
+                            new=str(class_id),
+                            detail=f"line {line}: {class_name}",
+                        )
+                    )
+                    continue
             rows.append(
                 CsvRow(
                     path_img=path_img,
                     filepath=(root / path_img),
+                    class_name=class_name,
+                    class_id=class_id,
                     bbox=bbox,
                     img_w=img_w,
                     img_h=img_h,
@@ -508,12 +596,17 @@ def ensure_int_fields(dataset, label_field: str, names: list[str], fo_module) ->
             raise ValueError(f"Field '{path}' is not an integer field")
 
 
+def row_label(row: CsvRow, label_override: str | None) -> str:
+    """Detection label for one CSV row. ``--label`` wins when set."""
+    return label_override or row.class_name
+
+
 def apply_matches(
     dataset,
     fo_module,
     matches: list[SampleMatch],
     label_field: str,
-    class_name: str,
+    label_override: str | None,
     sample_tags: list[str],
     replace: bool,
     dry_run: bool,
@@ -549,6 +642,7 @@ def apply_matches(
             )
             continue
         label = sample[label_field] if dataset.has_field(label_field) and sample.has_field(label_field) else None
+        class_name = row_label(row, label_override)
         targets = target_detections(label, class_name)
         if len(targets) > 1:
             issues.append(
@@ -628,7 +722,7 @@ def run(args: argparse.Namespace, fo_module, compute_phash=None) -> int:
     missing = [name for name in ("sha256", "phash") if name not in schema]
     if missing:
         raise ValueError(f"Dataset has no {', '.join(missing)} field; run scripts/update_media.py first")
-    rows, mapping, parse_issues = parse_csv(args.csv)
+    rows, mapping, parse_issues = parse_csv(args.csv, args.attrs)
     attr_names = list(dict.fromkeys(mapping.values()))
     ids, digests, phashes = dataset.values(["id", "sha256", "phash"])
     by_hash, by_phash = index_hashes(ids, digests, phashes)
@@ -664,7 +758,7 @@ def run(args: argparse.Namespace, fo_module, compute_phash=None) -> int:
             "mode": "dry-run" if args.dry_run else "update",
             "dataset": args.dataset,
             "csv": str(args.csv),
-            "label": args.label,
+            "label": args.label if args.label is not None else "class_name",
             "label_field": args.label_field,
             "attr_fields": ",".join(attr_names),
             "csv_rows": len(rows),

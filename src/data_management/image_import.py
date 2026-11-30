@@ -2,7 +2,7 @@
 
 Scan one directory, skip existing filepaths, and append new samples.
 Each new sample gets sha256, phash, and image metadata. Does not read
-labels or recurse into subdirectories.
+labels. Subdirectories are included only when recursive is set.
 """
 
 from __future__ import annotations
@@ -58,8 +58,10 @@ def prepare_images(
     tags: list[str],
     existing: set[str],
     dry_run: bool,
+    *,
+    recursive: bool = False,
 ) -> ImagePrepareResult:
-    items, image_subdirs = scan_images(images_dir)
+    items, image_subdirs = scan_images(images_dir, recursive=recursive)
     result = ImagePrepareResult(items_count=len(items))
     if image_subdirs:
         result.issues.append(
@@ -205,11 +207,13 @@ def run_images(
     images_dir: Path,
     tags: list[str],
     dry_run: bool,
+    *,
+    recursive: bool = False,
 ) -> int:
     print(f"mode={'dry-run' if dry_run else 'import'} dataset_name={dataset_name}", flush=True)
     fo_module = _import_fiftyone()
     dataset, existing = load_existing_filepaths(fo_module, dataset_name)
-    result = prepare_images(images_dir, tags, existing, dry_run)
+    result = prepare_images(images_dir, tags, existing, dry_run, recursive=recursive)
     if result.items_count == 0:
         logger.error("No images in directory: %s", images_dir)
         return 1

@@ -53,6 +53,22 @@ def test_parse_args_dedupes_tags():
     )
     assert args.sample_tags == ["head", "train"]
     assert args.dry_run is False
+    assert args.recursive is False
+
+
+def test_parse_args_recursive():
+    args = import_images.parse_args(
+        [
+            "--dataset",
+            "demo",
+            "--images-dir",
+            "/tmp/images",
+            "--sample-tags",
+            "train",
+            "--recursive",
+        ]
+    )
+    assert args.recursive is True
 
 
 def test_prepare_images_skips_existing(tmp_path: Path):
@@ -104,6 +120,25 @@ def test_prepare_images_records_ignored_subdir(tmp_path: Path):
     assert result.issues[0]["issue"] == "ignored_subdir"
     assert result.issues[0]["filepath"] == str(images)
     assert result.issues[0]["detail"] == "1 subdirectory(ies) ignored"
+
+
+def test_prepare_images_recursive_includes_nested(tmp_path: Path):
+    images = tmp_path / "images"
+    nested = images / "nested"
+    nested.mkdir(parents=True)
+    (images / "a.jpg").write_bytes(b"x")
+    (nested / "b.jpg").write_bytes(b"y")
+    (nested / "a.jpg").write_bytes(b"z")
+    linked = tmp_path / "linked"
+    linked.mkdir()
+    (linked / "c.jpg").write_bytes(b"w")
+    (images / "via_link").symlink_to(linked)
+    result = prepare_images(images, ["train"], set(), dry_run=False, recursive=True)
+    assert result.items_count == 3
+    assert result.issues == []
+    assert {item.filename for item in result.pending} == {"a.jpg", "b.jpg"}
+    assert len(result.pending) == 3
+    assert len({item.filepath for item in result.pending}) == 3
 
 
 def test_prepare_images_dry_run_skips_pending(tmp_path: Path):
