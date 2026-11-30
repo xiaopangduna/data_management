@@ -290,6 +290,19 @@ uv run python scripts/import_yolo.py \
   --sample-tags head,train
 ```
 
+**仅图片**（无标注）：不传 `--label-dir` / `--classes`。
+
+**CSV 框和整数字段**（如 LFWA 73 属性）：图片须已在库中，并先 `update_media.py`。`path_img` 相对 CSV 所在目录。按文件 SHA-256 匹配，没有再按唯一 phash。`--label` 先手动指定；`attr_*` 写成框上的整数字段（去 `attr_`、小写、`-`→`_`、数字开头加 `n_`）。值可以是任意整数，不限于 0/1。
+
+```bash
+uv run python scripts/update_csv_detections.py \
+  --dataset face \
+  --csv /path/to/train_73.csv \
+  --label face \
+  --sample-tags lfwa_train \
+  --dry-run
+```
+
 **YOLO 布局的 COCO**（`images/<split>/` + `labels/<split>/`，固定 COCO 80 类）：
 
 ```bash
@@ -530,7 +543,7 @@ uv run python scripts/export_coco_keypoints.py \
 ```
 scripts/
   import_yolo.py / import_images.py / import_coco_yolo.py
-  update_media.py / update_xlabel_labels.py / update_face_keypoints.py
+  update_media.py / update_csv_detections.py / update_xlabel_labels.py / update_face_keypoints.py
   dedup_fiftyone.py
   check_image_dupes.py
   export_xlabel.py / export_yolo.py / export_coco_keypoints.py
