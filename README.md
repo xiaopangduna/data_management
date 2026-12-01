@@ -44,6 +44,13 @@ export FIFTYONE_DATABASE_URI=mongodb://127.0.0.1:27017
 mongorestore   --uri="mongodb://127.0.0.1:27017"   --gzip   --archive="$HOME/project/backup/fiftyone/fiftyone_20260916.archive.gz"
 mongorestore   --uri="mongodb://127.0.0.1:27017"   --gzip   --archive="$HOME/project/backup/fiftyone/fiftyone_20260924.archive.gz" --drop --verbose 2>&1 | tee restore.log
 
+# 更新网站字段
+uv run python -c "
+import fiftyone as fo
+ds = fo.load_dataset('public_data')
+ds.add_dynamic_sample_fields()
+ds.reload()
+"
 ```
 
 # FiftyOne 与 CVAT
@@ -183,6 +190,32 @@ uv run python scripts/update_tags_from_attributes.py \
   --fields age:0-2 \
   --dry-run
 ```
+
+## 删除框字段
+
+删掉框上的属性字段（schema 和值一起去掉）。不写 `--classes` 时，所有类别的框都会丢掉这些字段。`--classes head` 只清 `head` 框上的值，schema 还在，其它类别的同名字段保留。先 `--dry-run`。
+
+```bash
+uv run python scripts/delete_label_attributes.py \
+  --dataset BBM08S_head \
+  --fields eyeglasses,male,young \
+  --dry-run
+
+uv run python scripts/delete_label_attributes.py \
+  --dataset BBM08S_head \
+  --fields eyeglasses,male,young
+```
+
+只清 `head` 框、不动其它类别：
+
+```bash
+uv run python scripts/delete_label_attributes.py \
+  --dataset BBM08S_head \
+  --fields eyeglasses,male,young \
+  --classes head
+```
+
+删完后关掉 FiftyOne App 再打开，侧边栏才会去掉这些字段。
 
 X-AnyLabeling 的 label flags 是布尔值，对应 FiftyOne 的 label tags。attribute 是带多个选项的选择字段。
 
@@ -538,7 +571,7 @@ uv run python scripts/export_coco_keypoints.py \
 - 结构化值用字段：`filepath`、`relpath`、`sha256`、`phash`、`dup_group`、`dup_of`、`metadata`。
 - App 用来看图、筛数据、打工作流 tag，不在里面画框。工作流 tag 打在 sample 上；只有要标记单个框时才用 label tag。
 
-脚本按动词前缀：`import_` 入库，`update_` 改已有库，`export_` 导出，`convert_` 只转文件，`dedup_` 去重，`extract_` 按文件名抽磁盘文件，`check_` 只读预检。
+脚本按动词前缀：`import_` 入库，`update_` 改已有库，`delete_` 删字段，`export_` 导出，`convert_` 只转文件，`dedup_` 去重，`extract_` 按文件名抽磁盘文件，`check_` 只读预检。
 
 ```
 scripts/
@@ -549,7 +582,7 @@ scripts/
   export_xlabel.py / export_yolo.py / export_coco_keypoints.py
   convert_yolo_to_xlabel.py
   export_cvat_detections.py / update_cvat_detections.py
-  update_label_attributes.py / update_tags_from_attributes.py
+  update_label_attributes.py / update_tags_from_attributes.py / delete_label_attributes.py
   extract_by_name.py
 ```
 
