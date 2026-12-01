@@ -51,6 +51,19 @@ ds = fo.load_dataset('public_data')
 ds.add_dynamic_sample_fields()
 ds.reload()
 "
+# tag更新字段
+uv run python scripts/update_label_attributes_from_tags.py \
+  --dataset public_data \
+  --sample-tags lfwa \
+  --classes head \
+  --fields has_glasses:0-2 \
+  --fields has_hat:0-2 \
+  --fields sex:0-2 \
+  --fields race:0-2 \
+  --fields age:0-3 \
+  --fields bald:0-2 \
+  --fields eye_open:0-2 \
+  --dry-run
 ```
 
 # FiftyOne 与 CVAT
