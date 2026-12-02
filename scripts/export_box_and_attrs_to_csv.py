@@ -6,8 +6,10 @@ YOLO ``cx,cy,w,h``. Ground-truth detection tags are joined with ``|`` after
 dropping ``eval_*`` and ``pred_*``. ``--fields age:0-3`` writes one 0/1 column
 per value, ``attr_age_0`` through ``attr_age_3``. A stored integer sets that
 column to 1 and the other values of the same field to 0. A missing attribute
-leaves those columns blank. Writes ``boxes.csv`` and ``boxes.json`` in
-``--out-dir`` and does not modify the dataset.
+leaves those columns blank. The files in ``--out-dir`` are named from the
+dataset, sample tags, labels, and field ranges, for example
+``public_data_lfwa_head_age0-3_eye_open0-2.csv`` and the matching ``.json``.
+The dataset is not modified.
 
 Example::
 
@@ -44,8 +46,6 @@ COLUMNS = (
     "img_w",
     "img_h",
 )
-CSV_NAME = "boxes.csv"
-SUMMARY_NAME = "boxes.json"
 DEFAULT_LABEL_FIELD = "ground_truth"
 TAG_PATTERN = re.compile(r"[A-Za-z0-9_]+")
 FIELD_SPEC_PATTERN = re.compile(r"([A-Za-z][A-Za-z0-9_]*):(\d+)-(\d+)")
@@ -227,6 +227,18 @@ def path_img(filepath: str, out_dir: Path) -> str:
     return Path(os.path.relpath(os.path.abspath(filepath), out_dir)).as_posix()
 
 
+def snapshot_names(
+    dataset: str,
+    sample_tags: list[str],
+    labels: list[str],
+    fields: list[FieldSpec],
+) -> tuple[str, str]:
+    """CSV and JSON names: dataset, tags, labels, then each ``nameLow-high``."""
+    field_parts = [f"{spec.name}{spec.low}-{spec.high}" for spec in fields]
+    stem = "_".join([dataset, *sample_tags, *labels, *field_parts])
+    return f"{stem}.csv", f"{stem}.json"
+
+
 def columns_for(fields: list[FieldSpec]) -> list[str]:
     """Fixed columns followed by one 0/1 column per field value."""
     columns = list(COLUMNS)
@@ -302,30 +314,36 @@ def matching_view(dataset, sample_tags: list[str], label_field: str):
     return view
 
 
-def ensure_output_available(out_dir: Path) -> None:
+def ensure_output_available(out_dir: Path, csv_name: str, json_name: str) -> None:
     """Refuse a symlink, a non-directory, or an existing snapshot."""
     if out_dir.is_symlink():
         raise ValueError(f"Output directory must not be a symlink: {out_dir}")
     if out_dir.exists() and not out_dir.is_dir():
         raise ValueError(f"Output path must be a directory: {out_dir}")
-    for name in (CSV_NAME, SUMMARY_NAME):
+    for name in (csv_name, json_name):
         path = out_dir / name
         if path.exists() or path.is_symlink():
             raise ValueError(f"Refusing to overwrite {path}")
 
 
-def write_snapshot(out_dir: Path, rows: list[dict[str, str]], summary: dict[str, object]) -> None:
+def write_snapshot(
+    out_dir: Path,
+    rows: list[dict[str, str]],
+    summary: dict[str, object],
+    csv_name: str,
+    json_name: str,
+) -> None:
     """Write the CSV and sidecar JSON. Call only after ``ensure_output_available``."""
     out_dir.mkdir(parents=True, exist_ok=True)
     header = list(rows[0]) if rows else columns_for([])
-    csv_path = out_dir / CSV_NAME
+    csv_path = out_dir / csv_name
     temporary = csv_path.with_suffix(".csv.tmp")
     with temporary.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=header)
         writer.writeheader()
         writer.writerows(rows)
     temporary.replace(csv_path)
-    (out_dir / SUMMARY_NAME).write_text(
+    (out_dir / json_name).write_text(
         json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
@@ -350,6 +368,7 @@ def export_dataset(args: argparse.Namespace, dataset=None) -> dict[str, object]:
     )
     if not rows:
         raise ValueError("No boxes matched --labels")
+    csv_name, json_name = snapshot_names(args.dataset, list(args.sample_tags), list(args.labels), list(args.fields))
     summary: dict[str, object] = {
         "dataset": args.dataset,
         "label_field": args.label_field,
@@ -362,15 +381,16 @@ def export_dataset(args: argparse.Namespace, dataset=None) -> dict[str, object]:
         "images": len({row["sample_id"] for row in rows}),
         "boxes": len(rows),
         "out_dir": str(out_dir),
+        "csv": csv_name,
         "exported_at": datetime.now(timezone.utc).isoformat(),
     }
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     if args.dry_run:
         print("Dry run: no files written.")
         return summary
-    ensure_output_available(out_dir)
-    write_snapshot(out_dir, rows, summary)
-    print(f"Export complete: {out_dir}")
+    ensure_output_available(out_dir, csv_name, json_name)
+    write_snapshot(out_dir, rows, summary, csv_name, json_name)
+    print(f"Export complete: {out_dir / csv_name}")
     return summary
 
 

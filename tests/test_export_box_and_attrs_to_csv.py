@@ -107,6 +107,20 @@ def test_parse_args_requires_labels_and_keeps_fields_optional():
         )
 
 
+def test_snapshot_names_join_filters_and_drop_field_colons():
+    csv_name, json_name = export.snapshot_names(
+        "public_data",
+        ["lfwa"],
+        ["head"],
+        [export.FieldSpec("age", 0, 3), export.FieldSpec("eye_open", 0, 2)],
+    )
+    assert csv_name == "public_data_lfwa_head_age0-3_eye_open0-2.csv"
+    assert json_name == "public_data_lfwa_head_age0-3_eye_open0-2.json"
+    bare_csv, bare_json = export.snapshot_names("public_data", ["lfwa", "keep"], ["head"], [])
+    assert bare_csv == "public_data_lfwa_keep_head.csv"
+    assert bare_json == "public_data_lfwa_keep_head.json"
+
+
 def test_ground_truth_tags_sort_and_drop_eval_tags():
     tags = ["face_side", "eval_err", "pred_face_frontal", "changed", "face_side"]
     assert export.ground_truth_tags(tags) == "changed|face_side"
@@ -221,16 +235,20 @@ def test_collect_rows_freezes_geometry_and_keeps_other_labels(tmp_path):
         "columns": export.columns_for([export.FieldSpec("age", 0, 3), export.FieldSpec("eye_open", 0, 2)]),
         "boxes": len(rows),
     }
-    export.ensure_output_available(out_dir)
-    export.write_snapshot(out_dir, rows, summary)
-    with (out_dir / "boxes.csv").open(newline="", encoding="utf-8") as handle:
+    csv_name, json_name = export.snapshot_names("BBM08S_head", ["test_v401"], ["head"], [
+        export.FieldSpec("age", 0, 3),
+        export.FieldSpec("eye_open", 0, 2),
+    ])
+    export.ensure_output_available(out_dir, csv_name, json_name)
+    export.write_snapshot(out_dir, rows, summary, csv_name, json_name)
+    with (out_dir / csv_name).open(newline="", encoding="utf-8") as handle:
         written = list(csv.DictReader(handle))
     assert [row["detection_id"] for row in written] == [row["detection_id"] for row in rows]
     assert "class_id" not in written[0]
-    sidecar = json.loads((out_dir / "boxes.json").read_text(encoding="utf-8"))
+    sidecar = json.loads((out_dir / json_name).read_text(encoding="utf-8"))
     assert sidecar["fields"] == ["age:0-3", "eye_open:0-2"]
     with pytest.raises(ValueError, match="Refusing to overwrite"):
-        export.ensure_output_available(out_dir)
+        export.ensure_output_available(out_dir, csv_name, json_name)
 
     broken = fo.Detection(label="head", bounding_box=[0.1, 0.1, 0.2, 0.2], tags=["face-side"])
     with pytest.raises(ValueError, match="Illegal tag"):
@@ -349,7 +367,14 @@ def test_export_freezes_boxes_and_leaves_the_dataset(tmp_path):
             "attr_eye_open_1",
             "attr_eye_open_2",
         ]
-        with (out_dir / "boxes.csv").open(newline="", encoding="utf-8") as handle:
+        csv_name, json_name = export.snapshot_names(
+            dataset.name,
+            ["test_v401", "keep"],
+            ["head"],
+            [export.FieldSpec("age", 0, 3), export.FieldSpec("eye_open", 0, 2)],
+        )
+        assert summary["csv"] == csv_name
+        with (out_dir / csv_name).open(newline="", encoding="utf-8") as handle:
             rows = list(csv.DictReader(handle))
         assert sorted(row["tags"] for row in rows) == ["", "changed|face_side"]
         by_tags = {row["tags"]: row for row in rows}
@@ -376,8 +401,9 @@ def test_export_freezes_boxes_and_leaves_the_dataset(tmp_path):
         assert "class_id" not in rows[0]
         stored_tags = [list(det.tags or []) for det in dataset[sample_id].ground_truth.detections]
         assert ["face_side", "eval_err", "pred_face_frontal", "changed", "face_side"] in stored_tags
-        sidecar = json.loads((out_dir / "boxes.json").read_text(encoding="utf-8"))
+        sidecar = json.loads((out_dir / json_name).read_text(encoding="utf-8"))
         assert sidecar["dataset"] == dataset.name
+        assert sidecar["csv"] == csv_name
         assert sidecar["sample_tags"] == ["test_v401", "keep"]
         assert sidecar["labels"] == ["head"]
         assert sidecar["fields"] == ["age:0-3", "eye_open:0-2"]
