@@ -1,50 +1,12 @@
-"""Tests for COCO-tree import CLI and split helpers (no FiftyOne DB)."""
+"""Tests for COCO split helpers (no FiftyOne DB)."""
 
-import importlib.util
-import sys
 from pathlib import Path
 
-import pytest
-
 from data_management.yolo_import import (
-    COCO_80_CLASSES,
     coco_split_dirs,
     list_split_names,
     prepare_leaf,
 )
-
-ROOT = Path(__file__).parents[1]
-
-
-def load_script(name: str):
-    path = ROOT / "scripts" / name
-    module_name = name.replace(".py", "")
-    spec = importlib.util.spec_from_file_location(module_name, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[module_name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-import_coco_yolo = load_script("import_coco_yolo.py")
-
-
-def test_parse_args_requires_coco_root_and_dataset():
-    with pytest.raises(SystemExit):
-        import_coco_yolo.parse_args([])
-    with pytest.raises(SystemExit):
-        import_coco_yolo.parse_args(["--coco-root", "/tmp/coco"])
-
-
-def test_parse_args_defaults():
-    args = import_coco_yolo.parse_args(
-        ["--coco-root", "/tmp/coco", "--dataset", "coco2017"]
-    )
-    assert args.replace is False
-    assert args.dry_run is False
-    assert not hasattr(args, "class_names")
-    assert not hasattr(args, "source_tag")
-    assert len(COCO_80_CLASSES) == 80
 
 
 def test_list_split_names(tmp_path: Path):

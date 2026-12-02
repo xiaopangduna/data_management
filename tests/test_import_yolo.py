@@ -1,79 +1,17 @@
-"""Unit tests for YOLO leaf-directory import helpers (no FiftyOne DB)."""
+"""Unit tests for YOLO directory helpers (no FiftyOne DB)."""
 
 import argparse
-import importlib.util
-import sys
 from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).parents[1]
-
-
-def load_script(name: str):
-    path = ROOT / "scripts" / name
-    module_name = name.replace(".py", "")
-    spec = importlib.util.spec_from_file_location(module_name, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[module_name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-import_yolo = load_script("import_yolo.py")
-
-
-def test_parse_args_requires_classes_with_label_dir():
-    with pytest.raises(SystemExit):
-        import_yolo.parse_args(
-            [
-                "--dataset",
-                "demo",
-                "--images-dir",
-                "/tmp/images",
-                "--sample-tags",
-                "head,train",
-                "--label-dir",
-                "/tmp/labels",
-            ]
-        )
-
-
-def test_parse_args_rejects_classes_without_label_dir():
-    with pytest.raises(SystemExit):
-        import_yolo.parse_args(
-            [
-                "--dataset",
-                "demo",
-                "--images-dir",
-                "/tmp/images",
-                "--sample-tags",
-                "head,train",
-                "--classes",
-                "baby_head",
-            ]
-        )
-
-
-def test_parse_args_images_only():
-    args = import_yolo.parse_args(
-        [
-            "--dataset",
-            "demo",
-            "--images-dir",
-            "/tmp/images",
-            "--sample-tags",
-            "head,train,train",
-        ]
-    )
-    assert args.sample_tags == ["head", "train"]
-    assert args.label_dir is None
+from data_management import yolo_import
 
 
 def test_parse_yolo_txt_valid(tmp_path: Path):
     path = tmp_path / "foo.txt"
     path.write_text("0 0.5 0.5 0.2 0.4\n1 0.3 0.3 0.1 0.1\n", encoding="utf-8")
-    boxes, error = import_yolo.parse_yolo_txt(path, ["baby_head", "adult_head"])
+    boxes, error = yolo_import.parse_yolo_txt(path, ["baby_head", "adult_head"])
     assert error is None
     assert boxes is not None
     by_name = {name: bbox for name, bbox in boxes}
@@ -84,7 +22,7 @@ def test_parse_yolo_txt_valid(tmp_path: Path):
 def test_parse_yolo_txt_empty_is_not_an_error(tmp_path: Path):
     path = tmp_path / "foo.txt"
     path.write_text("\n", encoding="utf-8")
-    boxes, error = import_yolo.parse_yolo_txt(path, ["baby_head"])
+    boxes, error = yolo_import.parse_yolo_txt(path, ["baby_head"])
     assert boxes is None
     assert error is None
 
@@ -92,7 +30,7 @@ def test_parse_yolo_txt_empty_is_not_an_error(tmp_path: Path):
 def test_parse_yolo_txt_class_out_of_range(tmp_path: Path):
     path = tmp_path / "foo.txt"
     path.write_text("2 0.5 0.5 0.2 0.2\n", encoding="utf-8")
-    boxes, error = import_yolo.parse_yolo_txt(path, ["baby_head"])
+    boxes, error = yolo_import.parse_yolo_txt(path, ["baby_head"])
     assert boxes is None
     assert error is not None
 
@@ -103,7 +41,7 @@ def test_list_leaf_files_ignores_nested(tmp_path: Path):
     nested.mkdir(parents=True)
     (leaf / "a.jpg").write_bytes(b"x")
     (nested / "b.jpg").write_bytes(b"y")
-    files, subdirs = import_yolo.list_leaf_files(leaf, import_yolo.IMAGE_SUFFIXES)
+    files, subdirs = yolo_import.list_leaf_files(leaf, yolo_import.IMAGE_SUFFIXES)
     assert [path.name for path in files] == ["a.jpg"]
     assert subdirs == 1
 
@@ -115,7 +53,7 @@ def test_scan_images_skips_nested_and_uses_absolute_path(tmp_path: Path):
     image = leaf / "a.jpg"
     image.write_bytes(b"x")
     (nested / "b.jpg").write_bytes(b"y")
-    items, subdirs = import_yolo.scan_images(leaf)
+    items, subdirs = yolo_import.scan_images(leaf)
     assert subdirs == 1
     assert items == [(str(image), "a.jpg", "a")]
 
@@ -128,7 +66,7 @@ def test_scan_images_recursive_includes_nested(tmp_path: Path):
     deep = nested / "b.png"
     top.write_bytes(b"x")
     deep.write_bytes(b"y")
-    items, subdirs = import_yolo.scan_images(leaf, recursive=True)
+    items, subdirs = yolo_import.scan_images(leaf, recursive=True)
     assert subdirs == 0
     assert items == [(str(top), "a.jpg", "a"), (str(deep), "b.png", "b")]
 
@@ -141,7 +79,7 @@ def test_scan_images_resolves_symlink(tmp_path: Path):
     link_dir = tmp_path / "links"
     link_dir.mkdir()
     (link_dir / "a.jpg").symlink_to(target)
-    items, subdirs = import_yolo.scan_images(link_dir)
+    items, subdirs = yolo_import.scan_images(link_dir)
     assert subdirs == 0
     assert items == [(str(target.resolve()), "a.jpg", "a")]
 
@@ -152,7 +90,7 @@ def test_index_labels_maps_stem(tmp_path: Path):
     path = labels / "a.txt"
     path.write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
     (labels / "nested").mkdir()
-    label_by_stem, subdirs = import_yolo.index_labels(labels)
+    label_by_stem, subdirs = yolo_import.index_labels(labels)
     assert subdirs == 1
     assert label_by_stem == {"a": str(path)}
 
@@ -160,7 +98,7 @@ def test_index_labels_maps_stem(tmp_path: Path):
 def test_parse_yolo_txt_accepts_str_path(tmp_path: Path):
     path = tmp_path / "foo.txt"
     path.write_text("0 0.5 0.5 0.2 0.4\n", encoding="utf-8")
-    boxes, error = import_yolo.parse_yolo_txt(str(path), ["baby_head"])
+    boxes, error = yolo_import.parse_yolo_txt(str(path), ["baby_head"])
     assert error is None
     assert boxes == [("baby_head", [0.4, 0.3, 0.2, 0.4])]
 
@@ -211,4 +149,4 @@ def test_prepare_leaf_orphan_label_and_relpath(tmp_path: Path):
 
 def test_tag_list_rejects_blank():
     with pytest.raises(argparse.ArgumentTypeError):
-        import_yolo.tag_list("  ,  ")
+        yolo_import.tag_list("  ,  ")

@@ -271,7 +271,7 @@ uv run scripts/yolo_dir_to_box_crop_csv.py --data-root /home/huangwenhua/project
 图片门禁 → 导入图片 → 去重 → 导出标注 → 写回标注 → 导出 YOLO 训练
 ```
 
-新图走 `import_images.py`，入库时已经写入 `sha256`、`phash`、`metadata`。`update_media.py` 是可选项，只补更早入库的样本，以及 `import_yolo.py` 导入的图。
+新图走 `import_images.py`，入库时已经写入 `sha256`、`phash`、`metadata`。`update_media.py` 是可选项，只补更早入库、还没有哈希的样本。
 
 ### 图片门禁
 
@@ -325,18 +325,16 @@ uv run python scripts/import_images.py \
   --dry-run
 ```
 
-**带标注的 YOLO 叶子目录**（`images/train` + 可选 `labels/train`，不递归、不读 `dataset.yaml`）。这条路径不写哈希，入库后用后面的可选 `update_media.py` 补。多个 split 各跑一次。
+**已在库里的图补 YOLO 框**（图片目录和 txt 目录按文件名 stem 配对，再按 `sha256`、唯一 `phash` 对上样本）。不新建样本，不改路径和哈希。`--classes coco` 使用 COCO 80 类。多个 split 各跑一次。
 
 ```bash
-uv run python scripts/import_yolo.py \
+uv run python scripts/update_yolo_labels.py \
   --dataset BBM08S_head \
   --images-dir /path/to/images/train \
   --label-dir /path/to/labels/train \
   --classes baby_head,adult_head \
   --sample-tags head,train
 ```
-
-**仅图片**（无标注）：不传 `--label-dir` / `--classes`。
 
 **CSV 框和整数字段**（如 LFWA 73 属性）：图片须已在库中，并先 `update_media.py`。`path_img` 相对 CSV 所在目录。按文件 SHA-256 匹配，没有再按唯一 phash。框的 `label` 用该行 `class_name`；`--label` 可选，传入时覆盖。`class_id` 只校验（非负整数，同一 `class_name` 只能对应一个 id），不写入框。`attr_*` 写成框上的整数字段（去 `attr_`、小写、`-`→`_`、数字开头加 `n_`）。值可以是任意整数，不限于 0/1。`--attrs` 只更新列出的属性，可用 CSV 列名或写入后的字段名；不传则更新全部。`--attrs no_attr` 只更新框，不写属性，CSV 也可以没有 `attr_*` 列。
 
@@ -349,15 +347,7 @@ uv run python scripts/update_box_and_attrs_from_csv.py \
   --dry-run
 ```
 
-**YOLO 布局的 COCO**（`images/<split>/` + `labels/<split>/`，固定 COCO 80 类）：
-
-```bash
-uv run python scripts/import_coco_yolo.py \
-  --coco-root /path/to/coco \
-  --dataset coco2017
-```
-
-整库重导加 `--replace`。
+**YOLO 布局的 COCO**（`images/<split>/` 先 `import_images.py`，再对 `labels/<split>/` 跑 `update_yolo_labels.py --classes coco`）。每个 split 各跑一次。
 
 ### 补人脸关键点
 
@@ -389,7 +379,7 @@ JSON 里有、库里没有的文件名写入 `tmp/update_face_keypoints_<数据�
 
 ### 可选：补哈希与尺寸
 
-`import_images.py` 新导入的图已经有这些字段，跳过这一步。更早入库的样本，以及 `import_yolo.py`、`import_coco_yolo.py` 导入的图，去重或按内容匹配之前先补上。
+`import_images.py` 新导入的图已经有这些字段，跳过这一步。更早入库、还没有哈希的样本，去重或按内容匹配之前先补上。
 
 ```bash
 uv run python scripts/update_media.py --dataset BBM08S_head --dry-run
@@ -588,7 +578,7 @@ uv run python scripts/export_coco_keypoints.py \
 
 ```
 scripts/
-  import_yolo.py / import_images.py / import_coco_yolo.py
+  import_images.py / update_yolo_labels.py
   update_media.py / update_box_and_attrs_from_csv.py / update_xlabel_labels.py / update_face_keypoints.py
   dedup_fiftyone.py
   check_image_dupes.py
