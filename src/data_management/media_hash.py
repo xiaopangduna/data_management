@@ -1,4 +1,4 @@
-"""SHA-256 and DCT pHash used by dataset import and media backfill."""
+"""SHA-256 and DCT pHash used by dataset import and content matching."""
 
 from __future__ import annotations
 

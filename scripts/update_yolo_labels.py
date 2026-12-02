@@ -240,7 +240,7 @@ def missing_hash_fields(dataset: fo.Dataset) -> str:
     missing = [name for name in (SHA256_FIELD, PHASH_FIELD) if name not in schema]
     if not missing:
         return ""
-    return f"Dataset missing {', '.join(missing)}; run scripts/update_media.py first"
+    return f"Dataset missing {', '.join(missing)}; import with scripts/import_images.py"
 
 
 @dataclass(frozen=True)

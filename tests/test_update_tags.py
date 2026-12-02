@@ -139,7 +139,7 @@ def test_missing_dataset_or_hash_field(tmp_path):
         update.run(args, fo)
     fo.dataset_exists = lambda name: True
     fo.load_dataset = lambda name: SimpleNamespace(get_field_schema=lambda: {})
-    with pytest.raises(ValueError, match="update_media.py"):
+    with pytest.raises(ValueError, match="import_images.py"):
         update.run(args, fo)
     fo.load_dataset = lambda name: SimpleNamespace(get_field_schema=lambda: {"sha256": object()})
     with pytest.raises(ValueError, match="phash"):

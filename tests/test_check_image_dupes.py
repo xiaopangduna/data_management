@@ -450,7 +450,7 @@ def test_missing_fields_error(tmp_path):
     args = check.parse_args(
         ["--dataset", "demo", "--images-dir", str(images_dir), "--out-dir", str(tmp_path / "out")]
     )
-    with pytest.raises(ValueError, match="update_media.py"):
+    with pytest.raises(ValueError, match="import_images.py"):
         check.run(args, fo, named_sha, named_phash)
 
 

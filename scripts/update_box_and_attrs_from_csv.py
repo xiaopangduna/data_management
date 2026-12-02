@@ -14,12 +14,13 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
-import importlib.util
 import logging
 import re
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
+
+from data_management.media_hash import compute_phash_hex
 
 logger = logging.getLogger(__name__)
 
@@ -389,17 +390,6 @@ def file_sha256(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def load_compute_phash():
-    """Load the pHash used by ``update_media.py``."""
-    path = Path(__file__).resolve().parent / "update_media.py"
-    spec = importlib.util.spec_from_file_location("update_media_for_csv", path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Cannot load {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.compute_phash_hex
-
-
 def index_hashes(ids: list, digests: list, phashes: list) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
     """Map unique hashes onto sample ids. Empty hashes are omitted."""
     by_hash: dict[str, list[str]] = defaultdict(list)
@@ -639,7 +629,7 @@ def apply_matches(
                     path_img=row.path_img,
                     filepath=str(row.filepath),
                     sample_ids=str(sample.id),
-                    detail="Run update_media.py first",
+                    detail="Import with scripts/import_images.py",
                 )
             )
             continue
@@ -734,19 +724,13 @@ def run(args: argparse.Namespace, fo_module, compute_phash=None) -> int:
     schema = dataset.get_field_schema()
     missing = [name for name in ("sha256", "phash") if name not in schema]
     if missing:
-        raise ValueError(f"Dataset has no {', '.join(missing)} field; run scripts/update_media.py first")
+        raise ValueError(f"Dataset has no {', '.join(missing)} field; import with scripts/import_images.py")
     rows, mapping, parse_issues = parse_csv(args.csv, args.attrs)
     attr_names = list(dict.fromkeys(mapping.values()))
     ids, digests, phashes = dataset.values(["id", "sha256", "phash"])
     by_hash, by_phash = index_hashes(ids, digests, phashes)
     if compute_phash is None:
-        loaded = None
-
-        def compute_phash(path):
-            nonlocal loaded
-            if loaded is None:
-                loaded = load_compute_phash()
-            return loaded(path)
+        compute_phash = compute_phash_hex
 
     matches, match_issues, sha256_hits, phash_hits = match_rows(rows, by_hash, by_phash, compute_phash)
     issues = parse_issues + match_issues

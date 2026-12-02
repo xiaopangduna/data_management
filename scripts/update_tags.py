@@ -5,11 +5,12 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
-import importlib.util
 import logging
 import re
 from collections import defaultdict
 from pathlib import Path
+
+from data_management.media_hash import compute_phash_hex
 
 logger = logging.getLogger(__name__)
 IMAGE_SUFFIXES = {".bmp", ".gif", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"}
@@ -61,17 +62,6 @@ def issue(
     return dict(issue=kind, filepath=path, sha256=digest, phash=phash, sample_ids=sample_ids, detail=detail)
 
 
-def load_compute_phash():
-    """Load the same pHash used by ``update_media.py``."""
-    path = Path(__file__).resolve().parent / "update_media.py"
-    spec = importlib.util.spec_from_file_location("update_media_for_tags", path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Cannot load {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.compute_phash_hex
-
-
 def build_plan(rows, images: list[Path], tags: list[str], compute_phash):
     """Return sample IDs to update, issues, matched samples, and image hit counts.
 
@@ -87,11 +77,11 @@ def build_plan(rows, images: list[Path], tags: list[str], compute_phash):
         phash = normalize_hash(phash)
         stored_tags = existing_tags or []
         if not digest:
-            issues.append(issue("missing_sha256", sample_ids=sample_id, phash=phash, detail="Run update_media.py first"))
+            issues.append(issue("missing_sha256", sample_ids=sample_id, phash=phash, detail="Import with scripts/import_images.py"))
         else:
             by_hash[digest].append((sample_id, stored_tags))
         if not phash:
-            issues.append(issue("missing_phash", sample_ids=sample_id, digest=digest, detail="Run update_media.py first"))
+            issues.append(issue("missing_phash", sample_ids=sample_id, digest=digest, detail="Import with scripts/import_images.py"))
         else:
             by_phash[phash].append((sample_id, stored_tags))
 
@@ -167,16 +157,10 @@ def run(args: argparse.Namespace, fo, compute_phash=None) -> int:
     schema = dataset.get_field_schema()
     missing = [name for name in ("sha256", "phash") if name not in schema]
     if missing:
-        raise ValueError(f"Dataset has no {', '.join(missing)} field; run scripts/update_media.py first")
+        raise ValueError(f"Dataset has no {', '.join(missing)} field; import with scripts/import_images.py")
     images = list_images(root, args.recursive)
     if compute_phash is None:
-        loaded = None
-
-        def compute_phash(path):
-            nonlocal loaded
-            if loaded is None:
-                loaded = load_compute_phash()
-            return loaded(path)
+        compute_phash = compute_phash_hex
 
     ids, hashes, phashes, tags = dataset.values(["id", "sha256", "phash", "tags"])
     updates, issues, matched, sha256_hits, phash_hits = build_plan(

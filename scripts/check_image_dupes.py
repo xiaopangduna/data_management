@@ -16,7 +16,6 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
-import importlib.util
 import io
 import logging
 import os
@@ -30,6 +29,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 from PIL import Image
+
+from data_management.media_hash import compute_phash_hex, compute_sha256_hex, phash_hex_from_image
 
 logger = logging.getLogger(__name__)
 
@@ -186,17 +187,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--dry-run", action="store_true", help="Write CSV only; do not write media.")
     return parser.parse_args(argv)
-
-
-def load_update_media():
-    """Load ``update_media`` so sha256/phash match the dataset enrichment script."""
-    path = Path(__file__).resolve().parent / "update_media.py"
-    spec = importlib.util.spec_from_file_location("update_media", path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Cannot load {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def list_images(root: Path, recursive: bool, suffixes: frozenset[str]) -> list[Path]:
@@ -762,7 +752,7 @@ def run(args: argparse.Namespace, fo=None, compute_sha256=None, compute_phash=No
         dataset = fo.load_dataset(args.dataset)
         schema = dataset.get_field_schema()
         if "sha256" not in schema or "phash" not in schema:
-            raise ValueError("Dataset missing sha256/phash; run scripts/update_media.py first")
+            raise ValueError("Dataset missing sha256/phash; import with scripts/import_images.py")
         ids, sha256s, phashes, filepaths = dataset.values(
             ["id", "sha256", "phash", "filepath"]
         )
@@ -781,13 +771,11 @@ def run(args: argparse.Namespace, fo=None, compute_sha256=None, compute_phash=No
     sha_was_default = compute_sha256 is None
     phash_was_default = compute_phash is None
     phash_from_image = None
-    if sha_was_default or (need_phash and phash_was_default):
-        media = load_update_media()
-        if sha_was_default:
-            compute_sha256 = media.compute_sha256_hex
-        if need_phash and phash_was_default:
-            compute_phash = media.compute_phash_hex
-            phash_from_image = media.phash_hex_from_image
+    if compute_sha256 is None:
+        compute_sha256 = compute_sha256_hex
+    if need_phash and compute_phash is None:
+        compute_phash = compute_phash_hex
+        phash_from_image = phash_hex_from_image
     if compute_phash is None:
         compute_phash = lambda _path: ""
     builtin_io = sha_was_default and (not need_phash or phash_was_default)

@@ -4,7 +4,7 @@ Matches each image's SHA-256 to the sample ``sha256`` field. Images that
 miss fall back to an exact ``phash`` match. File names are not used.
 ``--image-dir`` only locates the files named in the JSON. The run does not
 change ``filepath`` and does not create samples. The dataset must already
-have ``sha256`` from ``update_media.py``. A valid ``face_box`` is
+have ``sha256`` from ``import_images.py``. A valid ``face_box`` is
 appended to the detections field as ``--label`` (default ``kpt_face``). When
 ``face_box`` is absent, the COCO ``bbox`` — the visible-point extent — is
 stored under the same label. A 42-point file is written to ``keypoints``.
@@ -18,14 +18,14 @@ from __future__ import annotations
 
 import argparse
 import csv
-import hashlib
-import importlib.util
 import json
 import logging
 import math
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+
+from data_management.media_hash import compute_phash_hex, compute_sha256_hex
 
 logger = logging.getLogger(__name__)
 
@@ -40,8 +40,7 @@ COORD_DECIMALS = 6
 COORD_TOLERANCE = 1e-5
 REPORT_SUBDIR = "tmp"
 ISSUE_COLUMNS = ("issue", "filename", "sample_id", "filepath", "sha256", "phash", "detail")
-SHA256_CHUNK_SIZE = 1024 * 1024
-MISSING_SHA256_MSG = "Dataset missing sha256; run scripts/update_media.py first"
+MISSING_SHA256_MSG = "Dataset missing sha256; import with scripts/import_images.py"
 
 
 @dataclass(frozen=True)
@@ -146,33 +145,6 @@ def issue_row(
         "phash": phash,
         "detail": detail,
     }
-
-
-def compute_phash_hex(file_path: Path) -> str:
-    """Hash pixels the same way as ``update_media.compute_phash_hex``."""
-    impl = compute_phash_hex.__dict__.get("impl")
-    if impl is None:
-        media_path = Path(__file__).with_name("update_media.py")
-        spec = importlib.util.spec_from_file_location("update_media_phash", media_path)
-        if spec is None or spec.loader is None:
-            raise RuntimeError(f"Cannot load {media_path}")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        impl = module.compute_phash_hex
-        compute_phash_hex.__dict__["impl"] = impl
-    return impl(file_path)
-
-
-def compute_sha256_hex(file_path: Path) -> str:
-    """Hash file bytes the same way as ``update_media.compute_sha256_hex``."""
-    digest = hashlib.sha256()
-    with file_path.open("rb") as handle:
-        while True:
-            chunk = handle.read(SHA256_CHUNK_SIZE)
-            if not chunk:
-                break
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _is_index(value: object) -> bool:

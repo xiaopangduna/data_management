@@ -271,11 +271,11 @@ uv run scripts/yolo_dir_to_box_crop_csv.py --data-root /home/huangwenhua/project
 图片门禁 → 导入图片 → 去重 → 导出标注 → 写回标注 → 导出 YOLO 训练
 ```
 
-新图走 `import_images.py`，入库时已经写入 `sha256`、`phash`、`metadata`。`update_media.py` 是可选项，只补更早入库、还没有哈希的样本。
+新图走 `import_images.py`，入库时写入 `sha256`、`phash`、`metadata`。
 
 ### 图片门禁
 
-任何新图先过图片门禁，再把 `new/` 交给 Step 1。不传 `--dataset` 时只检查文件夹自身：损坏 → `corrupt`，内容重复第 2+ 份 → `batch_dup`，其余 → `new`。`--hamming-max N` 再按 pHash 汉明距离做文件夹内近重复：按路径顺序走，与已经保留的图距离 ≤ N 的后到图 → `batch_near`，每组留最先遇到的一张（只和已保留图比，不做连通分量，避免一串渐变帧收成一张）。传入 `--dataset` 时再对照库做 `exact_dup` / `near_dup`；此时 `--hamming-max` 把库内 pHash 从完全相同放宽到距离 ≤ N。省略该参数时行为与以前相同。默认递归、输出打平 `{sha256}{ext}`、只 copy。默认只把 `new` 和 `corrupt` 拷进 `--out-dir`；`exact_dup`、`near_dup`、`batch_dup`、`batch_near` 仍写入 CSV，但不落盘。`--save-dupes` 才把这四种重复图一并拷贝。对照库之前，库里还没有哈希的旧样本先跑后面的可选 `update_media.py`。
+任何新图先过图片门禁，再把 `new/` 交给 Step 1。不传 `--dataset` 时只检查文件夹自身：损坏 → `corrupt`，内容重复第 2+ 份 → `batch_dup`，其余 → `new`。`--hamming-max N` 再按 pHash 汉明距离做文件夹内近重复：按路径顺序走，与已经保留的图距离 ≤ N 的后到图 → `batch_near`，每组留最先遇到的一张（只和已保留图比，不做连通分量，避免一串渐变帧收成一张）。传入 `--dataset` 时再对照库做 `exact_dup` / `near_dup`；此时 `--hamming-max` 把库内 pHash 从完全相同放宽到距离 ≤ N。省略该参数时行为与以前相同。默认递归、输出打平 `{sha256}{ext}`、只 copy。默认只把 `new` 和 `corrupt` 拷进 `--out-dir`；`exact_dup`、`near_dup`、`batch_dup`、`batch_near` 仍写入 CSV，但不落盘。`--save-dupes` 才把这四种重复图一并拷贝。对照库时，库里的样本要已有 `sha256` 和 `phash`。
 
 ```bash
 # 仅检查文件夹（不连库）
@@ -336,7 +336,7 @@ uv run python scripts/update_yolo_labels.py \
   --sample-tags head,train
 ```
 
-**CSV 框和整数字段**（如 LFWA 73 属性）：图片须已在库中，并先 `update_media.py`。`path_img` 相对 CSV 所在目录。按文件 SHA-256 匹配，没有再按唯一 phash。框的 `label` 用该行 `class_name`；`--label` 可选，传入时覆盖。`class_id` 只校验（非负整数，同一 `class_name` 只能对应一个 id），不写入框。`attr_*` 写成框上的整数字段（去 `attr_`、小写、`-`→`_`、数字开头加 `n_`）。值可以是任意整数，不限于 0/1。`--attrs` 只更新列出的属性，可用 CSV 列名或写入后的字段名；不传则更新全部。`--attrs no_attr` 只更新框，不写属性，CSV 也可以没有 `attr_*` 列。
+**CSV 框和整数字段**（如 LFWA 73 属性）：图片须已由 `import_images.py` 入库，并带有 `sha256`、`phash`、`metadata`。`path_img` 相对 CSV 所在目录。按文件 SHA-256 匹配，没有再按唯一 phash。框的 `label` 用该行 `class_name`；`--label` 可选，传入时覆盖。`class_id` 只校验（非负整数，同一 `class_name` 只能对应一个 id），不写入框。`attr_*` 写成框上的整数字段（去 `attr_`、小写、`-`→`_`、数字开头加 `n_`）。值可以是任意整数，不限于 0/1。`--attrs` 只更新列出的属性，可用 CSV 列名或写入后的字段名；不传则更新全部。`--attrs no_attr` 只更新框，不写属性，CSV 也可以没有 `attr_*` 列。
 
 ```bash
 uv run python scripts/update_box_and_attrs_from_csv.py \
@@ -351,7 +351,7 @@ uv run python scripts/update_box_and_attrs_from_csv.py \
 
 ### 补人脸关键点
 
-图片已经在库里。先按图片 SHA-256 对应样本的 `sha256`。对不上的再按完全相同的 `phash` 对应。一个哈希对应多张样本，或这份 JSON 里多张图哈希相同，就跳过。不看文件名，不改路径，不新建样本。`import_images.py` 导入的图已经有哈希；其它来源先跑可选的 `update_media.py`。框追加为 `ground_truth` 里的 `kpt_face`：有 `face_box` 用它，没有则用 COCO `bbox` 保底。42 个点写入 `keypoints`，同一张脸共用一个 instance。已有的 `head`、`baby_face`、`baby_body` 保留。重跑只替换 `kpt_face` 和同名关键点。`--sample-tags` 加在这次写上标注的样本上，不覆盖原标签。train、val、test 各跑一次。外接矩形以后可以再改，只动 `kpt_face`。
+图片已经在库里。先按图片 SHA-256 对应样本的 `sha256`。对不上的再按完全相同的 `phash` 对应。一个哈希对应多张样本，或这份 JSON 里多张图哈希相同，就跳过。不看文件名，不改路径，不新建样本。样本的 `sha256` 和 `phash` 由 `import_images.py` 写入。框追加为 `ground_truth` 里的 `kpt_face`：有 `face_box` 用它，没有则用 COCO `bbox` 保底。42 个点写入 `keypoints`，同一张脸共用一个 instance。已有的 `head`、`baby_face`、`baby_body` 保留。重跑只替换 `kpt_face` 和同名关键点。`--sample-tags` 加在这次写上标注的样本上，不覆盖原标签。train、val、test 各跑一次。外接矩形以后可以再改，只动 `kpt_face`。
 
 68 点的 `coco_1015` 走另一个字段 `keypoints_68`，框仍是 `kpt_face`。这张图的另一套点里已经有 `kpt_face` 时，框保持不动，只补点。用名字已经改成 68 个的 `instance_*_68.json`。原始 69 个名字的 JSON 会被拒绝。点按坐标原样写入，68 到 42 的映射留在训练配置里。
 
@@ -376,17 +376,6 @@ uv run python scripts/update_face_keypoints.py \
 ```
 
 JSON 里有、库里没有的文件名写入 `tmp/update_face_keypoints_<数据集>.csv`。样本已有 `metadata` 且和 JSON 宽高不同时，绝对坐标若落在 `metadata` 范围内，按 `metadata` 换算；超出则跳过。
-
-### 可选：补哈希与尺寸
-
-`import_images.py` 新导入的图已经有这些字段，跳过这一步。更早入库、还没有哈希的样本，去重或按内容匹配之前先补上。
-
-```bash
-uv run python scripts/update_media.py --dataset BBM08S_head --dry-run
-uv run python scripts/update_media.py --dataset BBM08S_head
-```
-
-写入 `sha256`、`phash`、`metadata`。不改路径、框、tags。增量跳过已有值。`--dry-run` 只统计缺口。`--overwrite` 重算已有值。
 
 ### Step 2：去重
 
@@ -424,7 +413,7 @@ CVAT 的导出和写回见上文「FiftyOne 与 CVAT」。
 
 ### Step 4：写回标注
 
-只替换 `--classes` 里的类；其它类不动。变更样本会打 `--sample-tags` 和 `changed`。从同一任务目录读图片和 JSON，按 `sample_id` 匹配；没有有效 ID 时再按任务图片 SHA-256 匹配。不使用 filepath / 文件名 / phash。库须先有 `sha256`：`import_images.py` 已写入，其它来源用可选的 `update_media.py`。
+只替换 `--classes` 里的类；其它类不动。变更样本会打 `--sample-tags` 和 `changed`。从同一任务目录读图片和 JSON，按 `sample_id` 匹配；没有有效 ID 时再按任务图片 SHA-256 匹配。不使用 filepath / 文件名 / phash。库里的 `sha256` 由 `import_images.py` 写入。
 
 ```bash
 uv run python scripts/update_xlabel_labels.py \
@@ -579,7 +568,7 @@ uv run python scripts/export_coco_keypoints.py \
 ```
 scripts/
   import_images.py / update_yolo_labels.py
-  update_media.py / update_box_and_attrs_from_csv.py / update_xlabel_labels.py / update_face_keypoints.py
+  update_box_and_attrs_from_csv.py / update_xlabel_labels.py / update_face_keypoints.py
   dedup_fiftyone.py
   check_image_dupes.py
   export_xlabel.py / export_yolo.py / export_coco_keypoints.py
@@ -620,7 +609,7 @@ uv run python scripts/extract_by_name.py \
 
 ## 按图片内容追加 tags
 
-指定目录中的图片先按文件内容 SHA-256 匹配已有数据集。SHA-256 不在库中时，再按感知哈希 `phash` 匹配唯一的样本。只追加 sample tags，保留原标签并去重。文件名和路径不参与匹配，不导入新样本。`import_images.py` 导入的图已经有哈希；其它来源先用可选的 `update_media.py` 补齐 `sha256` 和 `phash`。
+指定目录中的图片先按文件内容 SHA-256 匹配已有数据集。SHA-256 不在库中时，再按感知哈希 `phash` 匹配唯一的样本。只追加 sample tags，保留原标签并去重。文件名和路径不参与匹配，不导入新样本。样本的 `sha256` 和 `phash` 由 `import_images.py` 写入。
 
 ```bash
 uv run python scripts/update_tags.py \
