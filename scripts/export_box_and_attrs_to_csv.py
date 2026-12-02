@@ -3,18 +3,20 @@
 One row per detection whose label is listed in ``--labels``. A sample is included
 only when it has every ``--sample-tags`` value. Geometry is written once as
 YOLO ``cx,cy,w,h``. Ground-truth detection tags are joined with ``|`` after
-dropping ``eval_*`` and ``pred_*``. ``--fields`` adds integer ``attr_*`` columns.
-Writes ``boxes.csv`` and ``boxes.json`` in ``--out-dir`` and does not modify the
-dataset.
+dropping ``eval_*`` and ``pred_*``. ``--fields age:0-3`` writes one 0/1 column
+per value, ``attr_age_0`` through ``attr_age_3``. A stored integer sets that
+column to 1 and the other values of the same field to 0. A missing attribute
+leaves those columns blank. Writes ``boxes.csv`` and ``boxes.json`` in
+``--out-dir`` and does not modify the dataset.
 
 Example::
 
-    uv run python scripts/export_box_csv.py \\
+    uv run python scripts/export_box_and_attrs_to_csv.py \\
         --dataset BBM08S_head \\
         --out-dir /path/to/face_v402 \\
         --sample-tags test_v401 \\
         --labels head \\
-        --fields age,eye_open
+        --fields age:0-3,eye_open:0-2
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ import json
 import os
 import re
 import sys
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -45,8 +48,25 @@ CSV_NAME = "boxes.csv"
 SUMMARY_NAME = "boxes.json"
 DEFAULT_LABEL_FIELD = "ground_truth"
 TAG_PATTERN = re.compile(r"[A-Za-z0-9_]+")
-FIELD_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
+FIELD_SPEC_PATTERN = re.compile(r"([A-Za-z][A-Za-z0-9_]*):(\d+)-(\d+)")
 DROPPED_TAG_PREFIXES = ("eval_", "pred_")
+
+
+@dataclass(frozen=True)
+class FieldSpec:
+    """One detection field and the inclusive integer values exported as 0/1 columns."""
+
+    name: str
+    low: int
+    high: int
+
+    def columns(self) -> list[str]:
+        """CSV headers, one per value from ``low`` through ``high``."""
+        return [f"attr_{self.name}_{value}" for value in range(self.low, self.high + 1)]
+
+    def text(self) -> str:
+        """Spec as written on the command line, for example ``age:0-3``."""
+        return f"{self.name}:{self.low}-{self.high}"
 
 
 def nonempty(value: str) -> str:
@@ -73,9 +93,27 @@ def name_list(value: str) -> list[str]:
     return token_list(value, TAG_PATTERN, "letters, digits, and underscores")
 
 
-def field_list(value: str) -> list[str]:
-    """Parse detection attribute names."""
-    return token_list(value, FIELD_PATTERN, "a letter followed by letters, digits, or underscores")
+def field_specs(value: str) -> list[FieldSpec]:
+    """Parse ``name:low-high`` items, for example ``age:0-3,eye_open:0-2``."""
+    parts = [part.strip() for part in value.split(",") if part.strip()]
+    if not parts:
+        raise argparse.ArgumentTypeError("provide at least one field")
+    specs: list[FieldSpec] = []
+    seen: set[str] = set()
+    for part in parts:
+        match = FIELD_SPEC_PATTERN.fullmatch(part)
+        if match is None:
+            raise argparse.ArgumentTypeError("use name:low-high, for example age:0-3")
+        low = int(match.group(2))
+        high = int(match.group(3))
+        if low > high:
+            raise argparse.ArgumentTypeError("range start must be <= end")
+        name = match.group(1)
+        if name in seen:
+            raise argparse.ArgumentTypeError(f"duplicate field: {name}")
+        seen.add(name)
+        specs.append(FieldSpec(name, low, high))
+    return specs
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -103,9 +141,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--fields",
-        type=field_list,
+        type=field_specs,
         default=[],
-        help="Integer detection fields to write as attr_<name> columns.",
+        help="Integer fields as name:low-high. Each value becomes an attr_<name>_<value> 0/1 column.",
     )
     parser.add_argument(
         "--dry-run",
@@ -151,14 +189,18 @@ def format_float(value: float) -> str:
     return text if text not in {"", "-"} else "0"
 
 
-def attribute_cell(detection: object, name: str) -> str:
-    """Return one integer attribute, or blank when the box has none."""
-    current = detection.get_attribute_value(name, None)
+def attribute_cells(detection: object, spec: FieldSpec) -> dict[str, str]:
+    """One-hot ``spec`` into 0/1 cells. A missing value leaves every cell blank."""
+    columns = spec.columns()
+    current = detection.get_attribute_value(spec.name, None)
     if current is None or current == "":
-        return ""
+        return {column: "" for column in columns}
     if isinstance(current, bool) or not isinstance(current, int):
-        raise ValueError(f"Attribute {name} is not an integer: {current!r}")
-    return str(current)
+        raise ValueError(f"Attribute {spec.name} is not an integer: {current!r}")
+    if current < spec.low or current > spec.high:
+        raise ValueError(f"Attribute {spec.name} is outside {spec.low}-{spec.high}: {current}")
+    chosen = f"attr_{spec.name}_{current}"
+    return {column: "1" if column == chosen else "0" for column in columns}
 
 
 def image_size(sample: object) -> tuple[int, int]:
@@ -185,14 +227,12 @@ def path_img(filepath: str, out_dir: Path) -> str:
     return Path(os.path.relpath(os.path.abspath(filepath), out_dir)).as_posix()
 
 
-def attr_column(name: str) -> str:
-    """CSV header for one detection attribute."""
-    return f"attr_{name}"
-
-
-def columns_for(fields: list[str]) -> list[str]:
-    """Fixed columns followed by the requested attribute columns."""
-    return [*COLUMNS, *[attr_column(name) for name in fields]]
+def columns_for(fields: list[FieldSpec]) -> list[str]:
+    """Fixed columns followed by one 0/1 column per field value."""
+    columns = list(COLUMNS)
+    for spec in fields:
+        columns.extend(spec.columns())
+    return columns
 
 
 def collect_rows(
@@ -200,7 +240,7 @@ def collect_rows(
     *,
     label_field: str,
     labels: set[str],
-    fields: list[str],
+    fields: list[FieldSpec],
     out_dir: Path,
 ) -> list[dict[str, str]]:
     """Read matching boxes. Other labels are skipped. Invalid kept boxes raise."""
@@ -220,7 +260,9 @@ def collect_rows(
             try:
                 tags = ground_truth_tags(getattr(detection, "tags", None))
                 cx, cy, box_w, box_h = yolo_center(getattr(detection, "bounding_box", None))
-                attrs = {attr_column(name): attribute_cell(detection, name) for name in fields}
+                attrs: dict[str, str] = {}
+                for spec in fields:
+                    attrs.update(attribute_cells(detection, spec))
             except ValueError as error:
                 raise ValueError(f"sample {sample_id} detection {detection_id}: {error}") from error
             row = {
@@ -314,7 +356,7 @@ def export_dataset(args: argparse.Namespace, dataset=None) -> dict[str, object]:
         "sample_tags": list(args.sample_tags),
         "tag_matching": "all",
         "labels": list(args.labels),
-        "fields": list(args.fields),
+        "fields": [spec.text() for spec in args.fields],
         "columns": columns_for(list(args.fields)),
         "samples": len(view),
         "images": len({row["sample_id"] for row in rows}),

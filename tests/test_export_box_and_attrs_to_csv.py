@@ -17,7 +17,9 @@ ROOT = Path(__file__).parents[1] / "scripts"
 
 
 def load_script():
-    spec = importlib.util.spec_from_file_location("export_box_csv", ROOT / "export_box_csv.py")
+    spec = importlib.util.spec_from_file_location(
+        "export_box_and_attrs_to_csv", ROOT / "export_box_and_attrs_to_csv.py"
+    )
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -58,13 +60,13 @@ def test_parse_args_requires_labels_and_keeps_fields_optional():
             "--labels",
             "head",
             "--fields",
-            "age,eye_open",
+            "age:0-3,eye_open:0-2",
             "--dry-run",
         ]
     )
     assert args.sample_tags == ["test_v401", "keep"]
     assert args.labels == ["head"]
-    assert args.fields == ["age", "eye_open"]
+    assert args.fields == [export.FieldSpec("age", 0, 3), export.FieldSpec("eye_open", 0, 2)]
     assert args.label_field == "ground_truth"
     assert args.dry_run is True
     with pytest.raises(SystemExit):
@@ -72,6 +74,36 @@ def test_parse_args_requires_labels_and_keeps_fields_optional():
     with pytest.raises(SystemExit):
         export.parse_args(
             ["--dataset", "BBM08S_head", "--out-dir", "out", "--sample-tags", "test_v401", "--labels", " "]
+        )
+    with pytest.raises(SystemExit):
+        export.parse_args(
+            [
+                "--dataset",
+                "BBM08S_head",
+                "--out-dir",
+                "out",
+                "--sample-tags",
+                "test_v401",
+                "--labels",
+                "head",
+                "--fields",
+                "age,eye_open",
+            ]
+        )
+    with pytest.raises(SystemExit):
+        export.parse_args(
+            [
+                "--dataset",
+                "BBM08S_head",
+                "--out-dir",
+                "out",
+                "--sample-tags",
+                "test_v401",
+                "--labels",
+                "head",
+                "--fields",
+                "age:3-0",
+            ]
         )
 
 
@@ -86,14 +118,31 @@ def test_ground_truth_tags_sort_and_drop_eval_tags():
         export.ground_truth_tags(["a|b"])
 
 
-def test_attribute_cell_keeps_zero_and_rejects_other_types():
+def test_attribute_cells_one_hot_the_integer_and_blank_when_missing():
+    spec = export.FieldSpec("age", 0, 3)
     detection = fo.Detection(label="head", bounding_box=[0.0, 0.0, 1.0, 1.0])
-    assert export.attribute_cell(detection, "age") == ""
+    assert export.attribute_cells(detection, spec) == {
+        "attr_age_0": "",
+        "attr_age_1": "",
+        "attr_age_2": "",
+        "attr_age_3": "",
+    }
     detection.set_attribute_value("age", 0)
-    assert export.attribute_cell(detection, "age") == "0"
+    assert export.attribute_cells(detection, spec) == {
+        "attr_age_0": "1",
+        "attr_age_1": "0",
+        "attr_age_2": "0",
+        "attr_age_3": "0",
+    }
+    detection.set_attribute_value("age", 2)
+    assert export.attribute_cells(detection, spec)["attr_age_2"] == "1"
+    assert export.attribute_cells(detection, spec)["attr_age_0"] == "0"
     detection.set_attribute_value("age", 1.5)
     with pytest.raises(ValueError, match="not an integer"):
-        export.attribute_cell(detection, "age")
+        export.attribute_cells(detection, spec)
+    detection.set_attribute_value("age", 4)
+    with pytest.raises(ValueError, match="outside 0-3"):
+        export.attribute_cells(detection, spec)
 
 
 def test_yolo_center_uses_box_center():
@@ -139,7 +188,7 @@ def test_collect_rows_freezes_geometry_and_keeps_other_labels(tmp_path):
         [sample],
         label_field="ground_truth",
         labels={"head"},
-        fields=["age", "eye_open"],
+        fields=[export.FieldSpec("age", 0, 3), export.FieldSpec("eye_open", 0, 2)],
         out_dir=out_dir,
     )
     by_tags = {row["tags"]: row for row in rows}
@@ -153,10 +202,14 @@ def test_collect_rows_freezes_geometry_and_keeps_other_labels(tmp_path):
     assert float(tagged["cy"]) == pytest.approx(0.4)
     assert tagged["img_w"] == "12"
     assert tagged["img_h"] == "8"
-    assert tagged["attr_age"] == "0"
-    assert tagged["attr_eye_open"] == ""
+    assert tagged["attr_age_0"] == "1"
+    assert tagged["attr_age_1"] == "0"
+    assert tagged["attr_age_3"] == "0"
+    assert tagged["attr_eye_open_0"] == ""
+    assert tagged["attr_eye_open_2"] == ""
     assert by_tags[""]["cx"] == "0.5"
-    assert by_tags[""]["attr_age"] == ""
+    assert by_tags[""]["attr_age_0"] == ""
+    assert by_tags[""]["attr_age_2"] == ""
     assert head.tags == ["face_side", "eval_err", "pred_face_frontal", "changed", "face_side"]
     summary = {
         "dataset": "BBM08S_head",
@@ -164,8 +217,8 @@ def test_collect_rows_freezes_geometry_and_keeps_other_labels(tmp_path):
         "sample_tags": ["test_v401"],
         "tag_matching": "all",
         "labels": ["head"],
-        "fields": ["age", "eye_open"],
-        "columns": export.columns_for(["age", "eye_open"]),
+        "fields": ["age:0-3", "eye_open:0-2"],
+        "columns": export.columns_for([export.FieldSpec("age", 0, 3), export.FieldSpec("eye_open", 0, 2)]),
         "boxes": len(rows),
     }
     export.ensure_output_available(out_dir)
@@ -175,7 +228,7 @@ def test_collect_rows_freezes_geometry_and_keeps_other_labels(tmp_path):
     assert [row["detection_id"] for row in written] == [row["detection_id"] for row in rows]
     assert "class_id" not in written[0]
     sidecar = json.loads((out_dir / "boxes.json").read_text(encoding="utf-8"))
-    assert sidecar["fields"] == ["age", "eye_open"]
+    assert sidecar["fields"] == ["age:0-3", "eye_open:0-2"]
     with pytest.raises(ValueError, match="Refusing to overwrite"):
         export.ensure_output_available(out_dir)
 
@@ -268,7 +321,7 @@ def test_export_freezes_boxes_and_leaves_the_dataset(tmp_path):
                 "--labels",
                 "head",
                 "--fields",
-                "age,eye_open",
+                "age:0-3,eye_open:0-2",
             ]
         )
         summary = export.export_dataset(args, dataset)
@@ -288,8 +341,13 @@ def test_export_freezes_boxes_and_leaves_the_dataset(tmp_path):
             "h",
             "img_w",
             "img_h",
-            "attr_age",
-            "attr_eye_open",
+            "attr_age_0",
+            "attr_age_1",
+            "attr_age_2",
+            "attr_age_3",
+            "attr_eye_open_0",
+            "attr_eye_open_1",
+            "attr_eye_open_2",
         ]
         with (out_dir / "boxes.csv").open(newline="", encoding="utf-8") as handle:
             rows = list(csv.DictReader(handle))
@@ -305,10 +363,15 @@ def test_export_freezes_boxes_and_leaves_the_dataset(tmp_path):
         assert float(tagged["h"]) == pytest.approx(0.4)
         assert tagged["img_w"] == "12"
         assert tagged["img_h"] == "8"
-        assert tagged["attr_age"] == "0"
-        assert tagged["attr_eye_open"] == ""
+        assert tagged["attr_age_0"] == "1"
+        assert tagged["attr_age_1"] == "0"
+        assert tagged["attr_age_2"] == "0"
+        assert tagged["attr_age_3"] == "0"
+        assert tagged["attr_eye_open_0"] == ""
+        assert tagged["attr_eye_open_2"] == ""
         assert by_tags[""]["cx"] == "0.5"
-        assert by_tags[""]["attr_age"] == ""
+        assert by_tags[""]["attr_age_0"] == ""
+        assert by_tags[""]["attr_age_3"] == ""
         assert "face_frontal" not in {row["tags"] for row in rows}
         assert "class_id" not in rows[0]
         stored_tags = [list(det.tags or []) for det in dataset[sample_id].ground_truth.detections]
@@ -317,7 +380,7 @@ def test_export_freezes_boxes_and_leaves_the_dataset(tmp_path):
         assert sidecar["dataset"] == dataset.name
         assert sidecar["sample_tags"] == ["test_v401", "keep"]
         assert sidecar["labels"] == ["head"]
-        assert sidecar["fields"] == ["age", "eye_open"]
+        assert sidecar["fields"] == ["age:0-3", "eye_open:0-2"]
         with pytest.raises(ValueError, match="Refusing to overwrite"):
             export.export_dataset(args, dataset)
     finally:
