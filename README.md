@@ -230,8 +230,6 @@ uv run python scripts/delete_label_attributes.py \
 
 删完后关掉 FiftyOne App 再打开，侧边栏才会去掉这些字段。
 
-X-AnyLabeling 的 label flags 是布尔值，对应 FiftyOne 的 label tags。attribute 是带多个选项的选择字段。
-
 # app用法
 
 查看交集标签
@@ -268,7 +266,7 @@ uv run scripts/yolo_dir_to_box_crop_csv.py --data-root /home/huangwenhua/project
 ## 流程
 
 ```
-图片门禁 → 导入图片 → 去重 → 导出标注 → 写回标注 → 导出 YOLO 训练
+图片门禁 → 导入图片 → 去重 → 导出 YOLO 训练
 ```
 
 新图走 `import_images.py`，入库时写入 `sha256`、`phash`、`metadata`。
@@ -391,42 +389,9 @@ uv run python scripts/dedup_fiftyone.py --dataset BBM08S_head --apply-deletes
 # uv run python scripts/dedup_fiftyone.py --dataset BBM08S_head --hamming-max 2 --dry-run
 ```
 
-App 里用 `dup_repeat_drop` / `dup_near_drop` 复核，按 `dup_group` 分组。CSV：`tmp/dedup_<数据集>*.csv`。X-AnyLabeling 和关键点导出默认排除 `dup_repeat_drop`、`dup_near_drop`。YOLO 导出不再排除，选图只看 `--sample-tags`。
+App 里用 `dup_repeat_drop` / `dup_near_drop` 复核，按 `dup_group` 分组。CSV：`tmp/dedup_<数据集>*.csv`。关键点导出默认排除 `dup_repeat_drop`、`dup_near_drop`。YOLO 导出不再排除，选图只看 `--sample-tags`。
 
-### Step 3：导出给 X-AnyLabeling
-
-先在 App 给要重标的图打 tag（如 `relabel`）。导出到**独立目录**，不要写回原图目录。
-
-```bash
-uv run python scripts/export_xlabel.py \
-  --dataset BBM08S_head \
-  --out-dir /path/to/relabel_task \
-  --sample-tags relabel \
-  --label-field ground_truth
-```
-
-默认复制图片；本机可加 `--export-media symlink`。在 X-AnyLabeling 打开该目录，不要开 Save Image Data。
-
-不经过 FiftyOne、只把 YOLO txt 转成 X-AnyLabeling JSON：`scripts/convert_yolo_to_xlabel.py`。
-
-CVAT 的导出和写回见上文「FiftyOne 与 CVAT」。
-
-### Step 4：写回标注
-
-只替换 `--classes` 里的类；其它类不动。变更样本会打 `--sample-tags` 和 `changed`。从同一任务目录读图片和 JSON，按 `sample_id` 匹配；没有有效 ID 时再按任务图片 SHA-256 匹配。不使用 filepath / 文件名 / phash。库里的 `sha256` 由 `import_images.py` 写入。
-
-```bash
-uv run python scripts/update_xlabel_labels.py \
-  --dataset BBM08S_head \
-  --task-dir /path/to/relabel_task \
-  --classes baby_head,adult_head \
-  --sample-tags label_import_260911 \
-  --dry-run
-```
-
-已有库要补 YOLO txt：先 `convert_yolo_to_xlabel.py` 得到任务目录，再走本脚本写回 `ground_truth`（无 `sample_id` 时依赖图片内容哈希）。
-
-### Step 5：导出 YOLO 训练
+### Step 3：导出 YOLO 训练
 
 按 tag **并集**筛样本，写出一份目录。不再按去重 tag 排除样本，筛选在制作 sample tag 时完成。`--out-dir` 可以已有其它 split；本次 `--split` 对应的 `images/<split>` 和 `labels/<split>` 须为空或不存在。`dataset.yaml` 会合并已有 split。
 
@@ -553,26 +518,25 @@ uv run python scripts/export_coco_keypoints.py \
 - Tag 只表示有/无。需要键值（标注员、日期、置信度）时用字段或 attributes。
 - **Sample tags**（选图、排队、整图质量）：
   - 来源 / split：`head`、`train`、`val`、`test`、`train_bed` 等。导入时打上，导出 YOLO 按它们选图。
-  - 工作队列：`relabel`、`review`。App 或 `update_tags.py` 打上，导出 X-AnyLabeling 或发布 CVAT 按它们选图。
+  - 工作队列：`relabel`、`review`。App 或 `update_tags.py` 打上，发布 CVAT 按它们选图。
   - CVAT 批次：`cvat_<anno-key>`。`export_cvat_detections.py` 导出成功后打上，表示这张图已在该次任务里。
   - 整图去重：`dup_*`。只描述这张图要不要进训练/复核。
-  - 写回批次：`label_*`、`changed`、`xlabel_checked`。X-AnyLabeling 的 `checked` 按图；写回按 `--classes` 整图替换那几类框；`changed` 表示这张图被这批 JSON 改过。
+  - 写回批次：`label_*`、`changed`。YOLO 和 CVAT 写回按指定类别替换框；`changed` 表示这张图被这批标注改过。
 - 命名：无前缀来源 / split / 队列；`dup_*` 去重；`label_*` 写回批次。
 - **Label tags**（`detection.tags`）：只描述单个框，例如 `ignore`、`difficult`、`occluded`、`verified`、`needs_review`。现在不用。不要把 `train` / `relabel` / `dup_`* / `label_`* 复制到框上。YOLO txt 带不走 label tags。
 - 类别只写 `detection.label`，不要写进 sample tags 或 label tags。
 - 结构化值用字段：`filepath`、`relpath`、`sha256`、`phash`、`dup_group`、`dup_of`、`metadata`。
 - App 用来看图、筛数据、打工作流 tag，不在里面画框。工作流 tag 打在 sample 上；只有要标记单个框时才用 label tag。
 
-脚本按动词前缀：`import_` 入库，`update_` 改已有库，`delete_` 删字段，`export_` 导出，`convert_` 只转文件，`dedup_` 去重，`extract_` 按文件名抽磁盘文件，`check_` 只读预检。
+脚本按动词前缀：`import_` 入库，`update_` 改已有库，`delete_` 删字段，`export_` 导出，`dedup_` 去重，`extract_` 按文件名抽磁盘文件，`check_` 只读预检。
 
 ```
 scripts/
   import_images.py / update_yolo_labels.py
-  update_box_and_attrs_from_csv.py / update_xlabel_labels.py / update_face_keypoints.py
+  update_box_and_attrs_from_csv.py / update_face_keypoints.py
   dedup_fiftyone.py
   check_image_dupes.py
-  export_xlabel.py / export_yolo.py / export_coco_keypoints.py
-  convert_yolo_to_xlabel.py
+  export_yolo.py / export_coco_keypoints.py
   export_cvat_detections.py / update_cvat_detections.py
   update_label_attributes.py / update_tags_from_attributes.py / delete_label_attributes.py
   extract_by_name.py
