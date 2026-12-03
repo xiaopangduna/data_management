@@ -1,11 +1,13 @@
-"""Copy label tags such as ``age_2`` onto detection fields.
+"""Copy a single label tag such as ``age_2`` onto a detection field.
 
-``--fields age:0-2`` writes field ``age`` as the integers ``0``, ``1``, or ``2``.
-When several ``age_*`` tags are present, the highest number in range is kept.
-A box with none of those tags gets the low end of the range. Tags outside the
-range are reported and that field is left unset. Existing label tags are not
-removed. Replacing a value already stored on the field adds the sample tag
-``changed`` and records the old and new values. Filling a missing field does not.
+``--fields age`` reads tags named ``age_<digits>``. Exactly one such tag writes
+that integer onto field ``age``. Two or more leave the field unchanged and add
+the detection tag ``err_more_age``. None leave the field unchanged and add
+``err_miss_age``. A sample receives ``err`` while any of its boxes still has an
+``err_more_*`` or ``err_miss_*`` tag. Those detection tags are removed once the
+box has exactly one tag for that field. Replacing a value already stored on the
+field adds the sample tag ``changed``. Filling a missing field does not.
+Existing label tags other than these error tags are not removed.
 """
 
 from __future__ import annotations
@@ -14,7 +16,6 @@ import argparse
 import csv
 import logging
 import re
-from dataclasses import dataclass
 from pathlib import Path
 
 import fiftyone as fo
@@ -22,23 +23,10 @@ import fiftyone as fo
 logger = logging.getLogger(__name__)
 
 CHANGED_TAG = "changed"
+SAMPLE_ERR_TAG = "err"
 DEFAULT_LABEL_FIELD = "ground_truth"
-FIELD_SPEC_PATTERN = re.compile(r"([A-Za-z][A-Za-z0-9_]*):(\d+)-(\d+)")
+FIELD_NAME_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 ISSUE_COLUMNS = ("issue", "sample_id", "label", "detection_id", "field", "old", "new", "detail")
-
-
-@dataclass(frozen=True)
-class FieldSpec:
-    """One detection field and the inclusive integer values it may hold."""
-
-    name: str
-    low: int
-    high: int
-
-    @property
-    def values(self) -> list[str]:
-        """Allowed field values, as strings."""
-        return [str(item) for item in range(self.low, self.high + 1)]
 
 
 def nonempty(value: str) -> str:
@@ -57,16 +45,13 @@ def name_list(value: str) -> list[str]:
     return names
 
 
-def field_spec(value: str) -> FieldSpec:
-    """Parse ``name:low-high``, for example ``age:0-2``."""
-    match = FIELD_SPEC_PATTERN.fullmatch(value.strip())
-    if match is None:
-        raise argparse.ArgumentTypeError("use name:low-high, for example age:0-2")
-    low = int(match.group(2))
-    high = int(match.group(3))
-    if low > high:
-        raise argparse.ArgumentTypeError("range start must be <= end")
-    return FieldSpec(match.group(1), low, high)
+def field_names(value: str) -> list[str]:
+    """Parse field names, for example ``age`` or ``age,eye_open``."""
+    names = name_list(value)
+    rejected = [name for name in names if FIELD_NAME_PATTERN.fullmatch(name) is None]
+    if rejected:
+        raise argparse.ArgumentTypeError(f"use a field name, for example age: {', '.join(rejected)}")
+    return names
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -89,8 +74,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--fields",
         required=True,
         action="append",
-        type=field_spec,
-        help="Field written from tags: name:low-high. Repeat to write more fields.",
+        type=field_names,
+        help="Field written from <field>_<digits> tags. Repeat or separate names with commas.",
     )
     parser.add_argument(
         "--label-field",
@@ -101,9 +86,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Print the plan and write the CSV without changing fields or sample tags.",
+        help="Print the plan and write the CSV without changing fields or tags.",
     )
     return parser.parse_args(argv)
+
+
+def flatten_fields(groups: list[list[str]]) -> list[str]:
+    """Flatten repeated ``--fields`` values and reject a repeated name."""
+    names: list[str] = []
+    seen: set[str] = set()
+    for group in groups:
+        for name in group:
+            if name in seen:
+                raise ValueError(f"Duplicate field: {name}")
+            seen.add(name)
+            names.append(name)
+    return names
 
 
 def family_codes(tags: object, name: str) -> list[tuple[str, int]]:
@@ -119,16 +117,19 @@ def family_codes(tags: object, name: str) -> list[tuple[str, int]]:
     return found
 
 
-def attribute_from_tags(tags: object, spec: FieldSpec) -> tuple[int | None, list[str]]:
-    """Return the integer field value, or None when a family tag falls outside the range."""
-    found = family_codes(tags, spec.name)
-    outside = [tag for tag, code in found if code < spec.low or code > spec.high]
-    if outside:
-        return None, outside
-    inside = [code for _, code in found]
-    if not inside:
-        return spec.low, []
-    return max(inside), []
+def error_tag(kind: str, name: str) -> str:
+    """Detection tag for one field, ``err_more_age`` or ``err_miss_age``."""
+    return f"err_{kind}_{name}"
+
+
+def with_flag(tags: list[str], flag: str, present: bool) -> tuple[list[str], bool]:
+    """Add or remove ``flag``. Return the tags and whether they changed."""
+    has = flag in tags
+    if present and not has:
+        return [*tags, flag], True
+    if not present and has:
+        return [tag for tag in tags if tag != flag], True
+    return tags, False
 
 
 def issue_row(
@@ -136,11 +137,12 @@ def issue_row(
     label: str,
     detection_id: str,
     field: str,
+    issue: str,
     detail: str,
 ) -> dict[str, str]:
     """One CSV row for a box whose field was not written."""
     return {
-        "issue": "out_of_range",
+        "issue": issue,
         "sample_id": sample_id,
         "label": label,
         "detection_id": detection_id,
@@ -200,39 +202,70 @@ def same_number(current: object, value: int) -> bool:
     return False
 
 
-def append_changed_tag(existing: object) -> list[str]:
-    """Append ``changed`` without dropping existing sample tags."""
+def sync_sample_tags(existing: object, *, changed: bool, err: bool) -> list[str]:
+    """Add ``changed`` when a stored value was replaced, and keep ``err`` while a box has an error tag."""
     tags = [str(tag) for tag in (existing or [])]
-    if CHANGED_TAG not in tags:
+    if changed and CHANGED_TAG not in tags:
         tags.append(CHANGED_TAG)
+    has_err = SAMPLE_ERR_TAG in tags
+    if err and not has_err:
+        tags.append(SAMPLE_ERR_TAG)
+    elif not err and has_err:
+        tags = [tag for tag in tags if tag != SAMPLE_ERR_TAG]
     return tags
+
+
+def detection_has_error_tag(detections: list[fo.Detection]) -> bool:
+    """Return True when any box still carries ``err_more_*`` or ``err_miss_*``."""
+    for detection in detections:
+        for tag in detection.tags or []:
+            if isinstance(tag, str) and (tag.startswith("err_more_") or tag.startswith("err_miss_")):
+                return True
+    return False
 
 
 def plan_detection(
     detection: fo.Detection,
     names: set[str],
-    specs: list[FieldSpec],
-) -> tuple[dict[str, int], list[dict[str, str]], list[dict[str, str]]]:
-    """Return field writes, issue rows, and overwrite rows. Sample id is filled later."""
+    fields: list[str],
+) -> tuple[dict[str, int], list[dict[str, str]], list[dict[str, str]], list[str], bool]:
+    """Return field writes, issue rows, overwrite rows, detection tags, and whether those tags changed."""
     if str(detection.label) not in names:
-        return {}, [], []
+        tags = [str(tag) for tag in (detection.tags or [])]
+        return {}, [], [], tags, False
     writes: dict[str, int] = {}
     issues: list[dict[str, str]] = []
     overwrites: list[dict[str, str]] = []
+    tags = [str(tag) for tag in (detection.tags or [])]
+    tags_changed = False
     detection_id = str(getattr(detection, "id", "") or "")
     label = str(detection.label)
-    for spec in specs:
-        value, outside = attribute_from_tags(detection.tags, spec)
-        if outside:
-            issues.append(issue_row("", label, detection_id, spec.name, ",".join(outside)))
+    for name in fields:
+        found = family_codes(tags, name)
+        if not found:
+            issues.append(issue_row("", label, detection_id, name, "missing_tag", f"missing tag: {name}"))
+            tags, changed = with_flag(tags, error_tag("miss", name), True)
+            tags, also = with_flag(tags, error_tag("more", name), False)
+            tags_changed = tags_changed or changed or also
             continue
-        current = stored_value(detection.get_attribute_value(spec.name, None))
+        if len(found) > 1:
+            detail = ",".join(tag for tag, _code in sorted(found, key=lambda item: (item[1], item[0])))
+            issues.append(issue_row("", label, detection_id, name, "conflict", detail))
+            tags, changed = with_flag(tags, error_tag("more", name), True)
+            tags, also = with_flag(tags, error_tag("miss", name), False)
+            tags_changed = tags_changed or changed or also
+            continue
+        value = found[0][1]
+        tags, changed = with_flag(tags, error_tag("more", name), False)
+        tags, also = with_flag(tags, error_tag("miss", name), False)
+        tags_changed = tags_changed or changed or also
+        current = stored_value(detection.get_attribute_value(name, None))
         if current is None:
-            writes[spec.name] = value
+            writes[name] = value
         elif not same_number(current, value):
-            writes[spec.name] = value
-            overwrites.append(overwrite_row(label, detection_id, spec.name, str(current), str(value)))
-    return writes, issues, overwrites
+            writes[name] = value
+            overwrites.append(overwrite_row(label, detection_id, name, str(current), str(value)))
+    return writes, issues, overwrites, tags, tags_changed
 
 
 def apply_attributes(
@@ -240,7 +273,7 @@ def apply_attributes(
     sample_ids: list[str],
     label_field: str,
     names: set[str],
-    specs: list[FieldSpec],
+    fields: list[str],
     dry_run: bool,
 ) -> tuple[int, int, list[dict[str, str]], list[dict[str, str]]]:
     """Write planned fields. Returns boxes updated, boxes unchanged, issues, and overwrites."""
@@ -256,25 +289,35 @@ def apply_attributes(
         for detection in detections:
             if str(detection.label) not in names:
                 continue
-            writes, rows, replaced_rows = plan_detection(detection, names, specs)
+            writes, rows, replaced_rows, tags, tags_changed = plan_detection(detection, names, fields)
             for row in rows + replaced_rows:
                 row["sample_id"] = str(sample.id)
             issues.extend(rows)
             overwrites.extend(replaced_rows)
+            if writes or tags_changed:
+                sample_changed = True
+            replaced = replaced or bool(replaced_rows)
             if not writes:
                 unchanged += 1
-                continue
-            updated += 1
-            replaced = replaced or bool(replaced_rows)
+            else:
+                updated += 1
             if dry_run:
                 continue
+            if tags_changed:
+                detection.tags = tags
             for field_name, value in writes.items():
                 detection.set_attribute_value(field_name, value)
-            sample_changed = True
+        if dry_run:
+            continue
         if sample_changed:
             sample[label_field] = label
-            if replaced:
-                sample.tags = append_changed_tag(sample.tags)
+        desired_tags = sync_sample_tags(
+            sample.tags,
+            changed=replaced,
+            err=detection_has_error_tag(detections),
+        )
+        if [str(tag) for tag in (sample.tags or [])] != desired_tags:
+            sample.tags = desired_tags
     if not dry_run:
         dataset.save()
     return updated, unchanged, issues, overwrites
@@ -292,15 +335,6 @@ def write_issues(dataset_name: str, issues: list[dict[str, str]]) -> Path:
     return output
 
 
-def require_specs(specs: list[FieldSpec]) -> None:
-    """Reject a repeated field name."""
-    seen = set()
-    for spec in specs:
-        if spec.name in seen:
-            raise ValueError(f"Duplicate field: {spec.name}")
-        seen.add(spec.name)
-
-
 def print_report(values: dict[str, object]) -> None:
     """Print key=value lines in insertion order."""
     for key, value in values.items():
@@ -309,7 +343,7 @@ def print_report(values: dict[str, object]) -> None:
 
 def run(args: argparse.Namespace) -> int:
     """Copy label tags onto detection fields for the selected samples."""
-    require_specs(args.fields)
+    fields = flatten_fields(args.fields)
     if not fo.dataset_exists(args.dataset):
         raise ValueError(f"Dataset does not exist: {args.dataset}")
     dataset = fo.load_dataset(args.dataset)
@@ -327,7 +361,7 @@ def run(args: argparse.Namespace) -> int:
         sample_ids,
         args.label_field,
         set(args.classes),
-        args.fields,
+        fields,
         args.dry_run,
     )
     report = write_issues(args.dataset, issues + overwrites)
@@ -337,12 +371,13 @@ def run(args: argparse.Namespace) -> int:
             "dataset": args.dataset,
             "label_field": args.label_field,
             "classes": ",".join(args.classes),
-            "fields": ",".join(f"{spec.name}:{spec.low}-{spec.high}" for spec in args.fields),
+            "fields": ",".join(fields),
             "samples": len(sample_ids),
             "updated_boxes": updated,
             "unchanged_boxes": unchanged,
             "overwritten": len(overwrites),
-            "issues": len(issues),
+            "err_more": sum(row["issue"] == "conflict" for row in issues),
+            "err_miss": sum(row["issue"] == "missing_tag" for row in issues),
             "csv_path": report,
         }
     )

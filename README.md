@@ -56,13 +56,13 @@ uv run python scripts/update_label_attributes_from_tags.py \
   --dataset public_data \
   --sample-tags lfwa \
   --classes head \
-  --fields has_glasses:0-2 \
-  --fields has_hat:0-2 \
-  --fields sex:0-2 \
-  --fields race:0-2 \
-  --fields age:0-3 \
-  --fields bald:0-2 \
-  --fields eye_open:0-2 \
+  --fields has_glasses \
+  --fields has_hat \
+  --fields sex \
+  --fields race \
+  --fields age \
+  --fields bald \
+  --fields eye_open \
   --dry-run
 ```
 
@@ -160,14 +160,14 @@ uv run python scripts/update_cvat_keypoints.py \
 
 ## 年龄字段
 
-框上的 `age_0` 这类 tag 不会随导出送进 CVAT。要让人在 CVAT 里改年龄，先把 tag 抄成字段，再用新的 `--project-name` 导出。旧项目里没有这个字段，不能复用。`age:0-2` 表示字段 `age` 取值 `0`、`1`、`2`，对应 tag `age_0`、`age_1`、`age_2`。多个 `age_*` 取最大的数字；没有则写成 `0`。超出范围的 tag 记在 CSV 里，该字段不写。原来的 tag 先留着。
+框上的 `age_0` 这类 tag 不会随导出送进 CVAT。要让人在 CVAT 里改年龄，先把 tag 抄成字段，再用新的 `--project-name` 导出。旧项目里没有这个字段，不能复用。`--fields age` 只认 `age_<数字>`。恰好一个时写成整数。两个或更多时不写字段，框上加 `err_more_age`。一个都没有时不写字段，框上加 `err_miss_age`。样本在还有这类框 tag 时加上 `err`。原来的 `age_*` tag 留着。
 
 ```bash
-uv run python scripts/update_label_attributes.py \
+uv run python scripts/update_label_attributes_from_tags.py \
   --dataset BBM08S_head \
   --sample-tags pred_v121_bad \
   --classes head \
-  --fields age:0-2 \
+  --fields age \
   --dry-run
 ```
 
@@ -538,7 +538,7 @@ scripts/
   check_image_dupes.py
   export_yolo.py / export_coco_keypoints.py
   export_cvat_detections.py / update_cvat_detections.py
-  update_label_attributes.py / update_tags_from_attributes.py / delete_label_attributes.py
+  update_label_attributes_from_tags.py / update_tags_from_attributes.py / delete_label_attributes.py
   extract_by_name.py
 ```
 

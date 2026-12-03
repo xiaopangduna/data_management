@@ -18,39 +18,60 @@ def load_script(name: str):
     return module
 
 
-attributes = load_script("update_label_attributes")
+attributes = load_script("update_label_attributes_from_tags")
 tags_from = load_script("update_tags_from_attributes")
-AGE = attributes.FieldSpec("age", 0, 2)
+FIELDS = ["age"]
 
 
-def test_attribute_from_tags_uses_the_highest_code_in_range():
-    assert attributes.attribute_from_tags(["ignore", "age_0", "age_2"], AGE) == ("2", [])
-    assert attributes.attribute_from_tags(["ignore"], AGE) == ("0", [])
-    assert attributes.attribute_from_tags(["age_1"], AGE) == ("1", [])
-    assert attributes.attribute_from_tags(["age_3", "age_2"], AGE) == (None, ["age_3"])
-    assert attributes.attribute_from_tags(None, AGE) == ("0", [])
+def test_one_age_tag_plans_that_integer():
+    detection = fo.Detection(label="head", tags=["ignore", "age_12"], bounding_box=[0.1, 0.1, 0.2, 0.2])
+    writes, issues, overwrites, tags, changed = attributes.plan_detection(detection, {"head"}, FIELDS)
+    assert writes == {"age": 12}
+    assert issues == []
+    assert overwrites == []
+    assert tags == ["ignore", "age_12"]
+    assert changed is False
 
 
-def test_field_spec_rejects_a_reversed_range():
+def test_several_age_tags_plan_err_more_without_a_value():
+    detection = fo.Detection(label="head", tags=["age_1", "age_3", "ignore"], bounding_box=[0.1, 0.1, 0.2, 0.2])
+    writes, issues, overwrites, tags, changed = attributes.plan_detection(detection, {"head"}, FIELDS)
+    assert writes == {}
+    assert overwrites == []
+    assert issues[0]["issue"] == "conflict"
+    assert issues[0]["detail"] == "age_1,age_3"
+    assert tags == ["age_1", "age_3", "ignore", "err_more_age"]
+    assert changed is True
+
+
+def test_no_age_tag_plans_err_miss():
+    detection = fo.Detection(label="head", tags=["ignore"], bounding_box=[0.1, 0.1, 0.2, 0.2])
+    writes, issues, _overwrites, tags, changed = attributes.plan_detection(detection, {"head"}, FIELDS)
+    assert writes == {}
+    assert issues[0]["issue"] == "missing_tag"
+    assert issues[0]["detail"] == "missing tag: age"
+    assert tags == ["ignore", "err_miss_age"]
+    assert changed is True
+
+
+def test_field_names_reject_a_range():
     args = attributes.parse_args(
         [
             "--dataset", "BBM08S_head",
             "--sample-tags", "pred_v121_bad",
             "--classes", "head",
-            "--fields", "age:0-2",
-            "--fields", "occ:0-1",
+            "--fields", "age,eye_open",
+            "--fields", "occ",
             "--dry-run",
         ]
     )
-    assert [(spec.name, spec.low, spec.high) for spec in args.fields] == [("age", 0, 2), ("occ", 0, 1)]
+    assert attributes.flatten_fields(args.fields) == ["age", "eye_open", "occ"]
     with pytest.raises(SystemExit):
         attributes.parse_args(
-            ["--dataset", "BBM08S_head", "--sample-tags", "relabel", "--classes", "head", "--fields", "age"]
+            ["--dataset", "BBM08S_head", "--sample-tags", "relabel", "--classes", "head", "--fields", "age:0-3"]
         )
-    with pytest.raises(SystemExit):
-        attributes.parse_args(
-            ["--dataset", "BBM08S_head", "--sample-tags", "relabel", "--classes", "head", "--fields", "age:2-0"]
-        )
+    with pytest.raises(ValueError, match="Duplicate field"):
+        attributes.flatten_fields([["age"], ["age"]])
 
 
 def test_apply_attributes_writes_fields_and_keeps_tags(tmp_path):
@@ -62,24 +83,29 @@ def test_apply_attributes_writes_fields_and_keeps_tags(tmp_path):
             filepath=str(path),
             tags=["pred_v121_bad"],
             ground_truth=fo.Detections(detections=[
-                fo.Detection(label="head", tags=["age_0", "age_2", "ignore"], bounding_box=[0.1, 0.1, 0.2, 0.2]),
-                fo.Detection(label="head", tags=["age_9"], bounding_box=[0.3, 0.3, 0.2, 0.2]),
+                fo.Detection(label="head", tags=["age_2", "ignore"], bounding_box=[0.1, 0.1, 0.2, 0.2]),
+                fo.Detection(label="head", tags=["age_1", "age_3"], bounding_box=[0.3, 0.3, 0.2, 0.2]),
+                fo.Detection(label="head", tags=["ignore"], bounding_box=[0.4, 0.4, 0.2, 0.2]),
                 fo.Detection(label="person", tags=["age_1"], bounding_box=[0.5, 0.5, 0.2, 0.2]),
             ]),
         )))
         updated, unchanged, issues, overwrites = attributes.apply_attributes(
-            dataset, [sample_id], "ground_truth", {"head"}, [AGE], dry_run=False,
+            dataset, [sample_id], "ground_truth", {"head"}, FIELDS, dry_run=False,
         )
-        assert (updated, unchanged) == (1, 1)
+        assert (updated, unchanged) == (1, 2)
         assert overwrites == []
-        assert issues[0]["issue"] == "out_of_range"
-        assert issues[0]["detail"] == "age_9"
+        assert [row["issue"] for row in issues] == ["conflict", "missing_tag"]
+        assert issues[0]["detail"] == "age_1,age_3"
+        assert issues[1]["detail"] == "missing tag: age"
         loaded = dataset[sample_id].ground_truth.detections
-        assert loaded[0].get_attribute_value("age") == "2"
-        assert loaded[0].tags == ["age_0", "age_2", "ignore"]
+        assert loaded[0].get_attribute_value("age") == 2
+        assert loaded[0].tags == ["age_2", "ignore"]
         assert loaded[1].has_attribute("age") is False
+        assert loaded[1].tags == ["age_1", "age_3", "err_more_age"]
         assert loaded[2].has_attribute("age") is False
-        assert dataset[sample_id].tags == ["pred_v121_bad"]
+        assert loaded[2].tags == ["ignore", "err_miss_age"]
+        assert loaded[3].has_attribute("age") is False
+        assert dataset[sample_id].tags == ["pred_v121_bad", "err"]
     finally:
         dataset.delete()
 
@@ -97,7 +123,7 @@ def test_dry_run_does_not_write_fields(tmp_path):
             ]),
         )))
         updated, unchanged, issues, overwrites = attributes.apply_attributes(
-            dataset, [sample_id], "ground_truth", {"head"}, [AGE], dry_run=True,
+            dataset, [sample_id], "ground_truth", {"head"}, FIELDS, dry_run=True,
         )
         assert (updated, unchanged, issues, overwrites) == (1, 0, [], [])
         assert dataset[sample_id].ground_truth.detections[0].has_attribute("age") is False
@@ -122,7 +148,7 @@ def test_overwriting_a_stored_value_tags_the_sample(tmp_path):
             ground_truth=fo.Detections(detections=[filled, replaced, same]),
         )))
         updated, unchanged, issues, overwrites = attributes.apply_attributes(
-            dataset, [sample_id], "ground_truth", {"head"}, [AGE], dry_run=False,
+            dataset, [sample_id], "ground_truth", {"head"}, FIELDS, dry_run=False,
         )
         assert (updated, unchanged, issues) == (2, 1, [])
         assert overwrites[0]["issue"] == "overwritten"
@@ -131,9 +157,9 @@ def test_overwriting_a_stored_value_tags_the_sample(tmp_path):
         assert overwrites[0]["field"] == "age"
         loaded = dataset[sample_id]
         boxes = loaded.ground_truth.detections
-        assert boxes[0].get_attribute_value("age") == "1"
+        assert boxes[0].get_attribute_value("age") == 1
         assert boxes[0].tags == ["age_1"]
-        assert boxes[1].get_attribute_value("age") == "2"
+        assert boxes[1].get_attribute_value("age") == 2
         assert boxes[1].tags == ["age_2", "ignore"]
         assert boxes[2].tags == ["age_2"]
         assert loaded.tags == ["train_v001_copy", "changed"]
@@ -154,7 +180,7 @@ def test_dry_run_reports_overwrites_without_tagging(tmp_path):
             ground_truth=fo.Detections(detections=[replaced]),
         )))
         updated, unchanged, issues, overwrites = attributes.apply_attributes(
-            dataset, [sample_id], "ground_truth", {"head"}, [AGE], dry_run=True,
+            dataset, [sample_id], "ground_truth", {"head"}, FIELDS, dry_run=True,
         )
         assert (updated, unchanged, issues) == (1, 0, [])
         assert overwrites[0]["old"] == "0"
@@ -162,6 +188,31 @@ def test_dry_run_reports_overwrites_without_tagging(tmp_path):
         loaded = dataset[sample_id]
         assert loaded.ground_truth.detections[0].get_attribute_value("age") == "0"
         assert loaded.tags == ["train_v001_copy"]
+    finally:
+        dataset.delete()
+
+
+def test_a_single_tag_clears_the_error_tags(tmp_path):
+    dataset = fo.Dataset()
+    try:
+        path = tmp_path / "a.jpg"
+        Image.new("RGB", (8, 8)).save(path)
+        sample_id = str(dataset.add_sample(fo.Sample(
+            filepath=str(path),
+            tags=["train", "err"],
+            ground_truth=fo.Detections(detections=[
+                fo.Detection(label="head", tags=["age_4", "err_more_age", "err_miss_age"], bounding_box=[0.1, 0.1, 0.2, 0.2]),
+            ]),
+        )))
+        updated, unchanged, issues, overwrites = attributes.apply_attributes(
+            dataset, [sample_id], "ground_truth", {"head"}, FIELDS, dry_run=False,
+        )
+        assert (updated, unchanged, issues, overwrites) == (1, 0, [], [])
+        loaded = dataset[sample_id]
+        box = loaded.ground_truth.detections[0]
+        assert box.get_attribute_value("age") == 4
+        assert box.tags == ["age_4"]
+        assert loaded.tags == ["train"]
     finally:
         dataset.delete()
 
