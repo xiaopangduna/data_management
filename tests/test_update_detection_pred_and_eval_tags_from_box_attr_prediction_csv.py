@@ -106,8 +106,21 @@ def test_decide_tags_flags_disagreement_and_blank_scores():
     assert rejected.changed is False
     assert rejected.tags == ["age_2"]
 
-    unlabeled = prediction_row(pred=("0.90", "0.10"), threshold=("0.39", "0.38"), truth=("", "0"))
-    assert script.decide_tags(["age_2"], unlabeled, ATTRS).issue == "bad_label"
+    unlabeled = prediction_row(pred=("0.90", "0.10"), threshold=("0.39", "0.38"), truth=("", ""))
+    missing_truth = script.decide_tags(["pred_age_0", "eval_err"], unlabeled, ATTRS)
+    assert missing_truth.issue is None
+    assert missing_truth.tags == ["pred_age_0", "pred_age_2"]
+    assert missing_truth.eval_err is False
+    assert missing_truth.written == ("age_2",)
+
+    mixed = prediction_row(pred=("0.90", "0.80"), threshold=("0.39", "0.38"), truth=("", "0"))
+    compared = script.decide_tags(["age_2"], mixed, ATTRS)
+    assert compared.tags == ["age_2", "pred_age_2", "pred_age_3", "eval_err"]
+    assert compared.eval_err is True
+    assert compared.written == ("age_2", "age_3")
+
+    invalid = prediction_row(pred=("0.90", "0.10"), threshold=("0.39", "0.38"), truth=("x", "0"))
+    assert script.decide_tags(["age_2"], invalid, ATTRS).issue == "bad_label"
 
     at_default = prediction_row(pred=("0.50", "0.49"), threshold=("", ""), truth=("1", "0"))
     defaulted = script.decide_tags([], at_default, ATTRS)
@@ -138,6 +151,13 @@ def test_read_prediction_csv_rejects_a_missing_column_and_a_duplicate(tmp_path):
     args = script.parse_args(["--dataset", "BBM08S_head", "--csv", str(absent), "--attrs", "age_2"])
     with pytest.raises(ValueError, match="CSV does not exist"):
         script.run(args, dataset=object())
+
+    no_truth = tmp_path / "no_truth.csv"
+    write_csv(no_truth, [csv_record("a" * 24, "b" * 24, BOX)], include_truth=False)
+    loaded = script.read_prediction_csv(no_truth, ATTRS)
+    assert loaded[0].values["pred_attr_age_2"] == "0.90"
+    assert loaded[0].values["attr_age_2"] == ""
+    assert loaded[0].values["attr_age_3"] == ""
 
 
 @needs_mongo
@@ -303,10 +323,16 @@ def csv_record(
     return row
 
 
-def write_csv(path: Path, rows: list[dict[str, str]], include_pred: bool = True) -> None:
+def write_csv(
+    path: Path,
+    rows: list[dict[str, str]],
+    include_pred: bool = True,
+    include_truth: bool = True,
+) -> None:
     base = ["sample_id", "detection_id", "cx", "cy", "w", "h"]
     if include_pred:
-        base.extend(script.prediction_columns(ATTRS))
+        columns = script.prediction_columns(ATTRS) if include_truth else script.score_columns(ATTRS)
+        base.extend(columns)
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=base, extrasaction="ignore")
         writer.writeheader()

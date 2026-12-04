@@ -1,11 +1,13 @@
 """Write selected prediction tags from an expanded box CSV onto FiftyOne.
 
-``--attrs age_2,age_3`` reads ``pred_attr_age_2``, ``threshold_attr_age_2``, and
-``attr_age_2``. A probability at or above that row's threshold becomes the tag
-``pred_age_2``. An empty threshold uses 0.5. ``eval_err`` is set when any
-selected attribute disagrees with its ground truth. The box, label, attribute
-fields, and every other tag stay as they are. Running again refreshes only the
-selected ``pred_*`` tags and ``eval_err``.
+``--attrs age_2,age_3`` reads ``pred_attr_age_2`` and ``threshold_attr_age_2``.
+``attr_age_2`` is read when that column is present. A probability at or above
+that row's threshold becomes the tag ``pred_age_2``. An empty threshold uses
+0.5. An empty or missing ground-truth cell writes the prediction tag and skips
+comparison. ``eval_err`` is set when a selected attribute has a 0/1 label and
+the prediction disagrees. Any other ground-truth cell leaves the box unchanged.
+The box, label, attribute fields, and every other tag stay as they are. Running
+again refreshes only the selected ``pred_*`` tags and ``eval_err``.
 
 Rows are matched on ``sample_id`` and ``detection_id``. A box whose
 ``cx,cy,w,h`` no longer matches is left unchanged and reported. A row with no
@@ -123,8 +125,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def score_columns(names: list[str]) -> list[str]:
+    """Prediction and threshold columns one selected attribute must have."""
+    columns = []
+    for name in names:
+        columns.extend((f"pred_attr_{name}", f"threshold_attr_{name}"))
+    return columns
+
+
 def prediction_columns(names: list[str]) -> list[str]:
-    """CSV columns one selected attribute must have."""
+    """Score columns plus the optional ground-truth column for each attribute."""
     columns = []
     for name in names:
         columns.extend((f"pred_attr_{name}", f"threshold_attr_{name}", f"attr_{name}"))
@@ -139,7 +149,7 @@ def read_prediction_csv(path: Path, names: list[str]) -> list[CsvRow]:
     with csv_path.open(newline="", encoding="utf-8") as handle:
         reader = csv.DictReader(handle)
         fieldnames = list(reader.fieldnames or [])
-        required = ["sample_id", "detection_id", *BOX_COLUMNS, *prediction_columns(names)]
+        required = ["sample_id", "detection_id", *BOX_COLUMNS, *score_columns(names)]
         missing = [column for column in required if column not in fieldnames]
         if missing:
             raise ValueError(f"CSV is missing columns: {', '.join(missing)}")
@@ -242,13 +252,13 @@ def decide_tags(tags: object, row: CsvRow, names: list[str]) -> Decision:
         except ValueError as error:
             return Decision(original, False, False, False, (), "bad_pred", f"{name}: {error}")
         truth = row.values[f"attr_{name}"]
-        if truth not in {"0", "1"}:
+        if truth not in {"", "0", "1"}:
             return Decision(original, False, False, False, (), "bad_label", f"{name}={truth}")
         positive = probability >= threshold
         if positive:
             chosen.append(f"pred_{name}")
             written.append(name)
-        if positive != (truth == "1"):
+        if truth != "" and positive != (truth == "1"):
             mismatched.append(name)
     new_tags = [*kept, *chosen]
     if mismatched:
