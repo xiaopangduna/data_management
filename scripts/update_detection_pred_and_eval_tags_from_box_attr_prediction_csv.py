@@ -19,7 +19,6 @@ import csv
 import logging
 import math
 import re
-from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -308,21 +307,21 @@ def apply_predictions(
             continue
         pending.append(row)
 
-    grouped: dict[str, list[CsvRow]] = defaultdict(list)
-    for row in pending:
-        grouped[row.sample_id].append(row)
-    found_ids = existing_sample_ids(dataset, list(grouped))
-    samples = load_samples(dataset, found_ids)
-    dirty: list[fo.Sample] = []
+    labels = load_labels(dataset, [row.sample_id for row in pending], label_field)
+    indexes: dict[str, tuple[dict[str, fo.Detection], set[str]]] = {}
+    updates: dict[str, fo.Detections] = {}
 
     for row in pending:
-        if row.sample_id not in found_ids:
+        if row.sample_id not in labels:
             result.missing_sample += 1
             record_issue(result, "missing_sample", row, "sample is not in the dataset")
             continue
-        sample = samples[row.sample_id]
-        label = sample[label_field] if sample.has_field(label_field) else None
-        by_id, ambiguous = detections_by_id(label)
+        label = labels[row.sample_id]
+        indexed = indexes.get(row.sample_id)
+        if indexed is None:
+            indexed = detections_by_id(label)
+            indexes[row.sample_id] = indexed
+        by_id, ambiguous = indexed
         if row.detection_id in ambiguous:
             result.skipped_value += 1
             record_issue(result, "ambiguous_detection", row, "detection id occurs more than once")
@@ -367,35 +366,30 @@ def apply_predictions(
             result.written[name] += 1
         if decision.changed:
             result.updated += 1
-            if not dry_run:
+            if not dry_run and label is not None:
                 detection.tags = decision.tags
-                sample[label_field] = label
-                if sample not in dirty:
-                    dirty.append(sample)
+                updates[row.sample_id] = label
         else:
             result.unchanged += 1
 
-    if not dry_run:
-        for sample in dirty:
-            sample.save()
+    if updates and not dry_run:
+        dataset.set_values(label_field, updates, key_field="id")
     return result
 
 
-def existing_sample_ids(dataset: fo.Dataset, sample_ids: list[str]) -> set[str]:
-    """Return the requested ids that are present. Malformed ids count as absent."""
-    valid = [sample_id for sample_id in sample_ids if SAMPLE_ID.fullmatch(sample_id)]
+def load_labels(
+    dataset: fo.Dataset,
+    sample_ids: list[str],
+    label_field: str,
+) -> dict[str, fo.Detections | None]:
+    """Load ``label_field`` for the requested ids. Malformed ids count as absent."""
+    valid = list(dict.fromkeys(sample_id for sample_id in sample_ids if SAMPLE_ID.fullmatch(sample_id)))
     if not valid:
-        return set()
-    return {str(sample_id) for sample_id in dataset.select(valid).values("id")}
-
-
-def load_samples(dataset: fo.Dataset, sample_ids: set[str]) -> dict[str, fo.Sample]:
-    """Load matched samples once, without saving them."""
-    if not sample_ids:
         return {}
-    loaded = {}
-    for sample in dataset.select(list(sample_ids)).iter_samples(autosave=False):
-        loaded[str(sample.id)] = sample
+    loaded: dict[str, fo.Detections | None] = {}
+    found_ids, found_labels = dataset.select(valid).values(["id", label_field])
+    for sample_id, label in zip(found_ids, found_labels, strict=True):
+        loaded[str(sample_id)] = label
     return loaded
 
 
