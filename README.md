@@ -495,6 +495,20 @@ uv run python scripts/export_coco_keypoints.py --dataset BBM08S_head --out-dir /
 图片和标注采用相同名称主体，例如 `baby_head__adult_head_000001.jpg/.txt`。
 前缀取实际导出标注的类别，去重后按导出类别 ID 顺序排列（未指定 `--classes` 时按类别名排序），最多 6 个类别，超出追加 `__more`；无框图使用 `negative`。类别名中的不安全字符替换为下划线，过长名称截短。后缀为本次导出从 1 开始的全局序号，至少 6 位，原图扩展名保留。不同批次的序号可能重复，不保证跨批次文件名唯一。
 
+### 导出框级分类 CSV
+
+给 `ImageClassifierFromDetectBox` 用。选图和 `--classes` 与上面的 YOLO 导出相同：sample tag 取并集，`head-eye_open_0` 表示类别 `head` 且带 tag `eye_open_0`，`class_id` 是该名字在 `--classes` 里的序号。一次命令一个 split，写出 `<split>.csv` 和同名 `.json`。表头是 `path_img,class_name,class_id,cx,cy,w,h,img_w,img_h`。`path_img` 相对 CSV 所在目录，指向原图。没有匹配框的图不写行，计入 `negative_images`。一个框都没有则停下，不写文件。已有同名 csv 或 json 时不覆盖。库本身不改。
+
+```bash
+uv run python scripts/export_box_classes_to_csv.py \
+  --dataset BBM08S_head \
+  --out-dir /path/to/eye/v302_eye \
+  --split train_v302 \
+  --sample-tags train_v302 \
+  --classes head-eye_open_0,head-eye_open_1,head-eye_open_2 \
+  --dry-run
+```
+
 ### 导出关键点训练
 
 写出 RTMPose `CocoWholeBodyFaceDataset` 用的 COCO JSON。一次命令一个 split：`images/` 里是图片，旁边是 `instance_<split>.json`。`--keypoints-field` 只能是 `keypoints`（42 点）或 `keypoints_68`（68 点）。点的顺序和连线用该字段上的骨架。`face_box` 和 `bbox` 都是配对框的像素 `xywh`。可见性按库里的值写出：0 未标注、1 遮挡、2 可见。未标注的点坐标写成 0。框和点配不上、没有这套点、或没有宽高的样本跳过，记在 `tmp/export_coco_keypoints_<数据集>.csv`。同一个 split 里图片文件名重复则停下，不写出文件。没有脸的图不导出。
@@ -517,7 +531,7 @@ uv run python scripts/export_coco_keypoints.py \
 - 判断标准：整图共有的用 sample tags（或 sample 字段）；同一张图上两个框可以不同的用 label tags（或 Detection 字段）；类别名、路径、哈希、分组 ID、分数用字段，不进 tags。
 - Tag 只表示有/无。需要键值（标注员、日期、置信度）时用字段或 attributes。
 - **Sample tags**（选图、排队、整图质量）：
-  - 来源 / split：`head`、`train`、`val`、`test`、`train_bed` 等。导入时打上，导出 YOLO 按它们选图。
+  - 来源 / split：`head`、`train`、`val`、`test`、`train_bed` 等。导入时打上，导出 YOLO 和框级分类 CSV 按它们选图。
   - 工作队列：`relabel`、`review`。App 或 `update_tags.py` 打上，发布 CVAT 按它们选图。
   - CVAT 批次：`cvat_<anno-key>`。`export_cvat_detections.py` 导出成功后打上，表示这张图已在该次任务里。
   - 整图去重：`dup_*`。只描述这张图要不要进训练/复核。
@@ -536,7 +550,7 @@ scripts/
   update_box_and_attrs_from_csv.py / update_face_keypoints.py
   dedup_fiftyone.py
   check_image_dupes.py
-  export_yolo.py / export_coco_keypoints.py
+  export_yolo.py / export_box_classes_to_csv.py / export_coco_keypoints.py
   export_cvat_detections.py / update_cvat_detections.py
   update_label_attributes_from_tags.py / update_tags_from_attributes.py / delete_label_attributes.py
 ```
