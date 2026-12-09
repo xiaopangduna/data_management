@@ -363,6 +363,83 @@ def test_build_plan_reports_orphans_when_the_image_dir_is_empty(tmp_path: Path):
     assert plan.to_write == {}
 
 
+def test_update_class_detections_moves_the_paired_box_and_creates_the_rest():
+    head = fo.Detection(label="head", bounding_box=[0.1, 0.1, 0.2, 0.2], tags=["age_1"])
+    head.set_attribute_value("age", 1)
+    moved = fo.Detection(label="person", bounding_box=[0.42, 0.32, 0.2, 0.4], tags=["age_0", "ignore"])
+    moved.set_attribute_value("note", "keep")
+    dropped = fo.Detection(label="person", bounding_box=[0.8, 0.8, 0.1, 0.1], tags=["age_2"])
+    merged = update.update_class_detections(
+        fo.Detections(detections=[head, moved, dropped]),
+        (("person", PERSON_BOX), ("person", (0.0, 0.0, 0.1, 0.1))),
+        {"person"},
+    )
+
+    assert [item.label for item in merged.detections] == ["head", "person", "person"]
+    assert merged.detections[0] is head
+    assert head.get_attribute_value("age") == 1
+    assert merged.detections[1] is moved
+    assert list(moved.bounding_box) == list(PERSON_BOX)
+    assert moved.tags == ["age_0", "ignore"]
+    assert moved.get_attribute_value("note") == "keep"
+    created = merged.detections[2]
+    assert created is not dropped
+    assert list(created.bounding_box) == [0.0, 0.0, 0.1, 0.1]
+    assert list(created.tags or []) == []
+
+
+def test_update_class_detections_pairs_by_iou_within_one_label():
+    left = fo.Detection(label="person", bounding_box=[0.0, 0.0, 0.3, 0.3], tags=["left"])
+    right = fo.Detection(label="person", bounding_box=[0.6, 0.6, 0.3, 0.3], tags=["right"])
+    other = fo.Detection(label="head", bounding_box=[0.62, 0.62, 0.3, 0.3], tags=["head"])
+    merged = update.update_class_detections(
+        fo.Detections(detections=[left, right, other]),
+        (("person", (0.62, 0.62, 0.3, 0.3)), ("person", (0.02, 0.02, 0.3, 0.3))),
+        {"person", "head"},
+    )
+
+    assert [item.tags for item in merged.detections] == [["right"], ["left"]]
+    assert merged.detections[0] is right
+    assert merged.detections[1] is left
+    assert other not in merged.detections
+    low = fo.Detection(label="person", bounding_box=[0.0, 0.0, 0.2, 0.2], tags=["keep"])
+    shifted = update.update_class_detections(
+        fo.Detections(detections=[low]),
+        (("person", (0.15, 0.0, 0.2, 0.2)),),
+        {"person"},
+    )
+    assert shifted.detections[0] is not low
+    assert list(shifted.detections[0].tags or []) == []
+    assert update.box_iou([0.0, 0.0, 0.2, 0.2], [0.15, 0.0, 0.2, 0.2]) < update.MATCH_IOU
+
+
+def test_contained_txt_box_inherits_the_full_image_box():
+    image = fo.Detection(label="head", bounding_box=[0.0, 0.0, 1.0, 1.0], tags=["age_2", "sex_2"])
+    image.set_attribute_value("age", 2)
+    image.set_attribute_value("sex", 2)
+    precise = (0.2, 0.1, 0.3, 0.4)
+    other = (0.6, 0.5, 0.2, 0.2)
+    merged = update.update_class_detections(
+        fo.Detections(detections=[image]),
+        (("head", precise), ("head", other)),
+        {"head"},
+    )
+
+    assert [item.label for item in merged.detections] == ["head", "head"]
+    assert merged.detections[0] is image
+    assert list(image.bounding_box) == list(precise)
+    assert image.tags == ["age_2", "sex_2"]
+    assert image.get_attribute_value("age") == 2
+    copied = merged.detections[1]
+    assert copied is not image
+    assert list(copied.bounding_box) == list(other)
+    assert copied.tags == ["age_2", "sex_2"]
+    assert copied.get_attribute_value("age") == 2
+    assert copied.get_attribute_value("sex") == 2
+    assert update.contain_fraction([0.0, 0.0, 1.0, 1.0], precise) >= update.CONTAIN_FRACTION
+    assert update.box_iou([0.0, 0.0, 1.0, 1.0], precise) < update.MATCH_IOU
+
+
 def test_run_update_replaces_classes_and_second_run_is_unchanged(tmp_path: Path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     images, labels = leaf(tmp_path)
@@ -413,6 +490,31 @@ def test_run_update_replaces_classes_and_second_run_is_unchanged(tmp_path: Path,
     assert "to_write=0" in output
     assert "unchanged=1" in output
     assert "update_done=true" in output
+
+
+def test_run_update_keeps_tags_when_the_box_still_overlaps(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    images, labels = leaf(tmp_path)
+    image = images / "a.jpg"
+    write_file(image)
+    write_file(labels / "a.txt", YOLO_PERSON)
+    person = fo.Detection(label="person", bounding_box=[0.42, 0.32, 0.2, 0.4], tags=["age_0"])
+    person.set_attribute_value("note", "keep")
+    dataset = MemoryDataset()
+    sample_id = dataset.add(
+        "s-a",
+        "/library/a.jpg",
+        sha256=compute_sha256_hex(image),
+        phash="stored-phash",
+        ground_truth=fo.Detections(detections=[person]),
+    )
+
+    assert update.run_update(dataset, images, labels, ["person"], ["batch"], False) == 0
+    loaded = dataset[sample_id].ground_truth.detections
+    assert loaded[0] is person
+    assert [round(value, 6) for value in loaded[0].bounding_box] == list(PERSON_BOX)
+    assert loaded[0].tags == ["age_0"]
+    assert loaded[0].get_attribute_value("note") == "keep"
 
 
 def test_run_update_clears_classes_for_an_empty_txt(tmp_path: Path, monkeypatch):

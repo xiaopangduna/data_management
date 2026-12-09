@@ -323,7 +323,7 @@ uv run python scripts/import_images.py \
   --dry-run
 ```
 
-**已在库里的图补 YOLO 框**（图片目录和 txt 目录按文件名 stem 配对，再按 `sha256`、唯一 `phash` 对上样本）。不新建样本，不改路径和哈希。`--classes coco` 使用 COCO 80 类。多个 split 各跑一次。
+**已在库里的图补 YOLO 框**（图片目录和 txt 目录按文件名 stem 配对，再按 `sha256`、唯一 `phash` 对上样本）。不新建样本，不改路径和哈希。`--classes` 里的框和库里同一标签的框配对：IoU 不低于 0.5，或者较小的框至少 90% 落在较大的框里。对上的框只改成 txt 的位置，标签和属性留在这个框上；一个大框里包着多个小框时，每个小框都继承这个大框。对不上的 txt 框新建，对不上的库内框删除。其它标签保留。空 txt 清掉这些类，没有 txt 的样本不改。`--classes coco` 使用 COCO 80 类。多个 split 各跑一次。
 
 ```bash
 uv run python scripts/update_yolo_labels.py \

@@ -2,15 +2,21 @@
 
 Pairs ``--images-dir`` with ``--label-dir`` by filename stem. Those files are
 only used to pair a txt with an image and to hash that image. Samples are
-matched by SHA-256, then by a unique pHash. Replaces detections whose labels
-are in ``--classes`` and keeps every other label. An empty txt clears those
-classes. The value ``coco`` uses the 80 COCO names in class-id order. Does
-not create samples or change filepaths, sha256, or phash.
+matched by SHA-256, then by a unique pHash. For labels in ``--classes``, a
+txt box pairs with a stored detection of the same label when IoU is at least
+0.5, or when at least 90% of the smaller box lies inside the larger one. The
+txt position keeps that detection's tags and attributes. Several txt boxes
+may inherit one stored box. An unpaired txt box is created. An unpaired
+stored detection of those classes is removed. Other labels stay. An empty
+txt clears those classes.
+The value ``coco`` uses the 80 COCO names in class-id order. Does not create
+samples or change filepaths, sha256, or phash.
 """
 
 from __future__ import annotations
 
 import argparse
+import copy
 import csv
 import logging
 from collections import Counter, defaultdict
@@ -36,6 +42,8 @@ logger = logging.getLogger(__name__)
 COCO_CLASSES_TOKEN = "coco"
 CHANGED_TAG = "changed"
 DEFAULT_LABEL_FIELD = "ground_truth"
+MATCH_IOU = 0.5
+CONTAIN_FRACTION = 0.9
 LABEL_FILEPATH_FIELD = "label_filepath"
 SHA256_FIELD = "sha256"
 PHASH_FIELD = "phash"
@@ -531,17 +539,119 @@ def load_boxes(dataset: fo.Dataset, sample_ids: list[str], label_field: str) -> 
     return found
 
 
-def replace_class_detections(
+def box_overlap(
+    left: tuple[float, ...] | list[float],
+    right: tuple[float, ...] | list[float],
+) -> tuple[float, float, float]:
+    """Return intersection, left area, and right area for two ``xywh`` boxes."""
+    if len(left) != 4 or len(right) != 4:
+        return 0.0, 0.0, 0.0
+    lx, ly, lw, lh = (float(value) for value in left)
+    rx, ry, rw, rh = (float(value) for value in right)
+    if min(lw, lh, rw, rh) <= 0:
+        return 0.0, 0.0, 0.0
+    overlap_w = min(lx + lw, rx + rw) - max(lx, rx)
+    overlap_h = min(ly + lh, ry + rh) - max(ly, ry)
+    intersection = 0.0
+    if overlap_w > 0 and overlap_h > 0:
+        intersection = overlap_w * overlap_h
+    return intersection, lw * lh, rw * rh
+
+
+def box_iou(left: tuple[float, ...] | list[float], right: tuple[float, ...] | list[float]) -> float:
+    """Intersection over union for two ``xywh`` boxes. Non-overlapping boxes score 0."""
+    intersection, left_area, right_area = box_overlap(left, right)
+    union = left_area + right_area - intersection
+    if union <= 0:
+        return 0.0
+    return intersection / union
+
+
+def contain_fraction(
+    left: tuple[float, ...] | list[float],
+    right: tuple[float, ...] | list[float],
+) -> float:
+    """Fraction of the smaller box that lies inside the larger one."""
+    intersection, left_area, right_area = box_overlap(left, right)
+    smaller = min(left_area, right_area)
+    if smaller <= 0 or intersection <= 0:
+        return 0.0
+    return intersection / smaller
+
+
+def _inherit_box(detection: fo.Detection, bbox: tuple[float, ...], *, reuse: bool) -> fo.Detection:
+    """Move ``detection`` onto ``bbox``. Further boxes copy its tags and attributes."""
+    if reuse:
+        detection.bounding_box = list(bbox)
+        return detection
+    cloned = copy.deepcopy(detection)
+    cloned.bounding_box = list(bbox)
+    return cloned
+
+
+def _paired_detections(
+    existing: list[fo.Detection],
+    new_boxes: tuple[BoxRow, ...],
+) -> list[fo.Detection]:
+    """Move inherited detections onto txt boxes and create the rest.
+
+    A txt box inherits one stored detection of the same label. IoU of at least
+    ``MATCH_IOU`` qualifies, and so does a smaller box that is at least
+    ``CONTAIN_FRACTION`` inside the larger one. The higher IoU wins. Several
+    txt boxes may inherit the same stored detection: the first reuses it, and
+    the others copy its tags and attributes.
+    """
+    assigned: list[int | None] = [None] * len(new_boxes)
+    for new_index, (label, bbox) in enumerate(new_boxes):
+        best: tuple[tuple[float, float, float, int], int] | None = None
+        for old_index, detection in enumerate(existing):
+            if str(detection.label) != label:
+                continue
+            stored = getattr(detection, "bounding_box", None) or []
+            score = box_iou(stored, bbox)
+            covered = contain_fraction(stored, bbox)
+            if score < MATCH_IOU and covered < CONTAIN_FRACTION:
+                continue
+            stored_area = box_overlap(stored, stored)[1]
+            rank = (score, covered, -stored_area, -old_index)
+            if best is None or rank > best[0]:
+                best = (rank, old_index)
+        if best is not None:
+            assigned[new_index] = best[1]
+    reused: set[int] = set()
+    chosen: list[fo.Detection] = []
+    for new_index, (label, bbox) in enumerate(new_boxes):
+        old_index = assigned[new_index]
+        if old_index is None:
+            chosen.append(fo.Detection(label=label, bounding_box=list(bbox)))
+            continue
+        chosen.append(_inherit_box(existing[old_index], bbox, reuse=old_index not in reused))
+        reused.add(old_index)
+    return chosen
+
+
+def update_class_detections(
     existing: object,
     new_boxes: tuple[BoxRow, ...],
     names: set[str],
 ) -> fo.Detections:
-    """Drop detections in ``names``, then append the YOLO boxes for those classes."""
+    """Keep other labels, move inherited boxes, and create boxes that do not pair.
+
+    A txt box inherits a stored detection of the same label when IoU is at
+    least ``MATCH_IOU``, or when the smaller box is at least
+    ``CONTAIN_FRACTION`` inside the larger one. The detection keeps its tags
+    and attributes; ``bounding_box`` becomes the txt box. Several txt boxes
+    may inherit one stored detection. A txt box without a pair is new. A
+    stored detection of these classes without a pair is removed.
+    """
     kept = []
+    pool: list[fo.Detection] = []
     for detection in getattr(existing, "detections", None) or []:
         if str(detection.label) not in names:
             kept.append(detection)
-    kept.extend(fo.Detection(label=label, bounding_box=list(bbox)) for label, bbox in new_boxes)
+        else:
+            pool.append(detection)
+    kept.extend(_paired_detections(pool, new_boxes))
     return fo.Detections(detections=kept)
 
 
@@ -561,7 +671,7 @@ def apply_writes(
     extra_tags: list[str],
     label_field: str,
 ) -> int:
-    """Replace class boxes, record the txt path, and tag changed samples."""
+    """Update paired class boxes, record the txt path, and tag changed samples."""
     if not plan.to_write:
         return 0
     view = dataset.select(list(plan.to_write))
@@ -579,7 +689,7 @@ def apply_writes(
     new_tags = []
     for sample_id, label, tags in zip(sample_ids, current_labels, current_tags, strict=True):
         planned = plan.to_write[sample_id]
-        new_labels.append(replace_class_detections(label, planned.boxes, selected))
+        new_labels.append(update_class_detections(label, planned.boxes, selected))
         new_paths.append(planned.label_filepath)
         new_tags.append(merge_tags(tags, extra_tags))
     view.set_values(label_field, new_labels)
