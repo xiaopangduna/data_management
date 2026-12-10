@@ -7,9 +7,11 @@ before the first ``-`` is ``detection.label``, and the rest must appear in that
 box's tags. A box without a requested tag is omitted. A box with several
 requested tags is omitted and counted as ``multi_tag_boxes``. Plain names match
 ``detection.label``. A plain name that is also a tagged label is rejected.
-Sample tags match as a union, the same rule as ``export_yolo.py``. ``path_img``
-is relative to the CSV directory and points at the original image. The dataset
-is not modified. One command writes ``<split>.csv`` and ``<split>.json``.
+Sample tags match as a union, the same rule as ``export_yolo.py``. Each row
+keeps ``sample_id`` and ``detection_id`` so a later prediction table can match
+the same box. A kept box with no id is an error. ``path_img`` is relative to
+the CSV directory and points at the original image. The dataset is not
+modified. One command writes ``<split>.csv`` and ``<split>.json``.
 
 Example::
 
@@ -33,6 +35,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 COLUMNS = (
+    "sample_id",
+    "detection_id",
     "path_img",
     "class_name",
     "class_id",
@@ -255,12 +259,16 @@ def collect_rows(samples: object, *, label_field: str, spec: ClassSpec, out_dir:
                 multi_tag_boxes += 1
                 continue
             detection_id = str(getattr(detection, "id", "") or "")
+            if not detection_id:
+                raise ValueError(f"sample {sample_id}: detection has no id")
             try:
                 cx, cy, box_w, box_h = yolo_center(getattr(detection, "bounding_box", None))
             except ValueError as error:
                 raise ValueError(f"sample {sample_id} detection {detection_id}: {error}") from error
             rows.append(
                 {
+                    "sample_id": sample_id,
+                    "detection_id": detection_id,
                     "path_img": path_img(str(sample.filepath), out_dir),
                     "class_name": class_name,
                     "class_id": str(spec.class_id(class_name)),
@@ -270,14 +278,12 @@ def collect_rows(samples: object, *, label_field: str, spec: ClassSpec, out_dir:
                     "h": format_float(box_h),
                     "img_w": str(width),
                     "img_h": str(height),
-                    "_sample_id": sample_id,
-                    "_detection_id": detection_id,
                 }
             )
             kept += 1
         if kept == 0:
             negative_images += 1
-    rows.sort(key=lambda row: (row["path_img"], row["_sample_id"], row["_detection_id"]))
+    rows.sort(key=lambda row: (row["path_img"], row["sample_id"], row["detection_id"]))
     public = [{name: row[name] for name in COLUMNS} for row in rows]
     return Collected(public, omitted_boxes, multi_tag_boxes, negative_images)
 

@@ -195,6 +195,10 @@ def test_collect_rows_writes_class_ids_and_skips_other_labels(tmp_path):
     assert by_name["head-eye_open_0"]["h"] == "0.4"
     assert by_name["head-eye_open_0"]["img_w"] == "12"
     assert by_name["head-eye_open_0"]["img_h"] == "8"
+    assert by_name["head-eye_open_0"]["sample_id"] == "sample-a"
+    assert by_name["head-eye_open_0"]["detection_id"] == open_eye.id
+    assert by_name["head-eye_open_2"]["sample_id"] == "sample-a"
+    assert by_name["head-eye_open_2"]["detection_id"] == shut.id
     assert by_name["head-eye_open_2"]["cx"] == "0.5"
     assert collected.omitted_boxes == 1
     assert collected.multi_tag_boxes == 1
@@ -240,11 +244,37 @@ def test_collect_rows_rejects_bad_boxes_and_missing_images(tmp_path):
     )
     with pytest.raises(ValueError, match="metadata is 10x8"):
         export.collect_rows([mismatched], label_field="ground_truth", spec=spec, out_dir=out_dir)
+    class Nameless:
+        label = "head"
+        tags: list[str] = []
+        bounding_box = [0.0, 0.0, 1.0, 1.0]
+        id = ""
+
+    class NamelessSample:
+        id = "sample-e"
+        metadata = None
+
+        def __init__(self, filepath: Path):
+            self.filepath = str(filepath)
+            self.ground_truth = type("Label", (), {"detections": [Nameless()]})()
+
+        def __getitem__(self, key: str):
+            return getattr(self, key)
+
+    with pytest.raises(ValueError, match="detection has no id"):
+        export.collect_rows(
+            [NamelessSample(image)],
+            label_field="ground_truth",
+            spec=spec,
+            out_dir=out_dir,
+        )
 
 
 def test_write_snapshot_refuses_to_overwrite(tmp_path):
     rows = [
         {
+            "sample_id": "sample-a",
+            "detection_id": "det-a",
             "path_img": "images/a.jpg",
             "class_name": "head-eye_open_0",
             "class_id": "0",
@@ -327,6 +357,10 @@ def test_export_uses_tag_union_and_leaves_the_dataset(tmp_path):
         stored = dataset[sample_id].ground_truth.detections
         assert stored[0].label == "head"
         assert list(stored[0].tags) == ["eye_open_0", "eval_err"]
+        kept = next(row for row in rows if row["class_id"] == "0")
+        assert kept["sample_id"] == sample_id
+        assert kept["detection_id"] == stored[0].id
+        assert all(row["sample_id"] and row["detection_id"] for row in rows)
         with pytest.raises(ValueError, match="Refusing to overwrite"):
             export.export_dataset(args, dataset)
     finally:
