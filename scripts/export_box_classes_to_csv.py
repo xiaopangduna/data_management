@@ -7,18 +7,18 @@ before the first ``-`` is ``detection.label``, and the rest must appear in that
 box's tags. A box without a requested tag is omitted. A box with several
 requested tags is omitted and counted as ``multi_tag_boxes``. Plain names match
 ``detection.label``. A plain name that is also a tagged label is rejected.
-Sample tags match as a union, the same rule as ``export_yolo.py``. Each row
-keeps ``sample_id`` and ``detection_id`` so a later prediction table can match
-the same box. A kept box with no id is an error. ``path_img`` is relative to
-the CSV directory and points at the original image. The dataset is not
-modified. One command writes ``<split>.csv`` and ``<split>.json``.
+Sample tags match as a union: a sample is kept when it has any requested tag.
+Each row keeps ``sample_id`` and ``detection_id`` so a later prediction table
+can match the same box. A kept box with no id is an error. ``path_img`` is
+relative to the CSV directory and points at the original image. The dataset is
+not modified. One command writes ``<name>.csv`` and ``<name>.json``. The name
+is the ``--sample-tags`` values joined by ``_`` in the order given.
 
 Example::
 
     uv run python scripts/export_box_classes_to_csv.py \\
         --dataset BBM08S_head \\
         --out-dir /path/to/eye/v302_eye \\
-        --split train_v302 \\
         --sample-tags train_v302 \\
         --classes head-eye_open_0,head-eye_open_1,head-eye_open_2
 """
@@ -67,14 +67,6 @@ def names(value: str) -> list[str]:
     return items
 
 
-def split_name(value: str) -> str:
-    """Parse the CSV stem. It is one path segment, for example ``train_v302``."""
-    value = nonempty(value)
-    if value in {".", ".."} or "/" in value or "\\" in value:
-        raise argparse.ArgumentTypeError("must be a single folder name")
-    return value
-
-
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse CLI arguments for a classification CSV export."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -82,16 +74,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--out-dir", required=True, type=Path)
     parser.add_argument("--label-field", default="ground_truth", type=nonempty)
     parser.add_argument(
-        "--split",
-        default="train",
-        type=split_name,
-        help="CSV stem. Writes <split>.csv and <split>.json. Default: train.",
-    )
-    parser.add_argument(
         "--sample-tags",
         required=True,
         type=names,
-        help="Comma-separated sample tags; match ANY tag (union).",
+        help="Comma-separated sample tags. A sample matches when it has any tag (union).",
     )
     parser.add_argument(
         "--classes",
@@ -216,6 +202,14 @@ def image_size(sample: object) -> tuple[int, int]:
 def path_img(filepath: str, out_dir: Path) -> str:
     """Image path relative to the CSV directory."""
     return Path(os.path.relpath(os.path.abspath(filepath), out_dir)).as_posix()
+
+
+def output_stem(sample_tags: list[str]) -> str:
+    """File stem: ``--sample-tags`` joined by ``_`` in command-line order."""
+    stem = "_".join(sample_tags)
+    if stem in {".", ".."} or "/" in stem or "\\" in stem:
+        raise ValueError("--sample-tags must form a single file name")
+    return stem
 
 
 def snapshot_names(split: str) -> tuple[str, str]:
@@ -348,7 +342,7 @@ def require_boxes(collected: Collected) -> Collected:
 
 
 def export_dataset(args: argparse.Namespace, dataset=None) -> dict[str, object]:
-    """Read the dataset view and write ``<split>.csv``. Pass ``dataset`` in tests."""
+    """Read the dataset view and write the CSV. Pass ``dataset`` in tests."""
     import fiftyone as fo
 
     if dataset is None:
@@ -365,13 +359,14 @@ def export_dataset(args: argparse.Namespace, dataset=None) -> dict[str, object]:
         out_dir=out_dir,
     )
     require_boxes(collected)
-    csv_name, json_name = snapshot_names(args.split)
+    stem = output_stem(list(args.sample_tags))
+    csv_name, json_name = snapshot_names(stem)
     summary: dict[str, object] = {
         "dataset": args.dataset,
         "label_field": args.label_field,
         "sample_tags": list(args.sample_tags),
         "tag_matching": "union",
-        "split": args.split,
+        "split": stem,
         "classes": list(args.classes),
         "columns": list(COLUMNS),
         "samples": len(view),

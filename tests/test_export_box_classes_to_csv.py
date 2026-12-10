@@ -55,8 +55,6 @@ def test_parse_args_requires_classes_and_sample_tags():
             "BBM08S_head",
             "--out-dir",
             "out",
-            "--split",
-            "train_v302",
             "--sample-tags",
             "train_v302,keep",
             "--classes",
@@ -66,9 +64,27 @@ def test_parse_args_requires_classes_and_sample_tags():
     )
     assert args.sample_tags == ["train_v302", "keep"]
     assert args.classes == ["head-eye_open_0", "head-eye_open_1", "head-eye_open_2"]
-    assert args.split == "train_v302"
     assert args.label_field == "ground_truth"
     assert args.dry_run is True
+    assert export.output_stem(["train_v302"]) == "train_v302"
+    assert export.output_stem(["train_v302", "keep"]) == "train_v302_keep"
+    with pytest.raises(ValueError, match="single file name"):
+        export.output_stem(["train/v302"])
+    with pytest.raises(SystemExit):
+        export.parse_args(
+            [
+                "--dataset",
+                "BBM08S_head",
+                "--out-dir",
+                "out",
+                "--split",
+                "train_v302",
+                "--sample-tags",
+                "train_v302",
+                "--classes",
+                "head",
+            ]
+        )
     with pytest.raises(SystemExit):
         export.parse_args(["--dataset", "BBM08S_head", "--out-dir", "out", "--sample-tags", "train_v302"])
     with pytest.raises(SystemExit):
@@ -86,21 +102,6 @@ def test_parse_args_requires_classes_and_sample_tags():
                 "train_v302",
                 "--classes",
                 "head,head",
-            ]
-        )
-    with pytest.raises(SystemExit):
-        export.parse_args(
-            [
-                "--dataset",
-                "BBM08S_head",
-                "--out-dir",
-                "out",
-                "--split",
-                "train/v302",
-                "--sample-tags",
-                "train_v302",
-                "--classes",
-                "head",
             ]
         )
 
@@ -334,8 +335,6 @@ def test_export_uses_tag_union_and_leaves_the_dataset(tmp_path):
                 dataset.name,
                 "--out-dir",
                 str(out_dir),
-                "--split",
-                "train_v302",
                 "--sample-tags",
                 "train_v302,extra",
                 "--classes",
@@ -350,8 +349,9 @@ def test_export_uses_tag_union_and_leaves_the_dataset(tmp_path):
         assert summary["omitted_boxes"] == 1
         assert summary["multi_tag_boxes"] == 0
         assert summary["tag_matching"] == "union"
-        assert summary["csv"] == "train_v302.csv"
-        with (out_dir / "train_v302.csv").open(newline="", encoding="utf-8") as handle:
+        assert summary["split"] == "train_v302_extra"
+        assert summary["csv"] == "train_v302_extra.csv"
+        with (out_dir / "train_v302_extra.csv").open(newline="", encoding="utf-8") as handle:
             rows = list(csv.DictReader(handle))
         assert sorted(row["class_id"] for row in rows) == ["0", "2"]
         stored = dataset[sample_id].ground_truth.detections
@@ -381,8 +381,6 @@ def test_dry_run_and_empty_match_write_nothing(tmp_path):
                 dataset.name,
                 "--out-dir",
                 str(out_dir),
-                "--split",
-                "train_v302",
                 "--sample-tags",
                 "train_v302",
                 "--classes",
@@ -399,8 +397,6 @@ def test_dry_run_and_empty_match_write_nothing(tmp_path):
                 dataset.name,
                 "--out-dir",
                 str(out_dir),
-                "--split",
-                "train_v302",
                 "--sample-tags",
                 "train_v302",
                 "--classes",
