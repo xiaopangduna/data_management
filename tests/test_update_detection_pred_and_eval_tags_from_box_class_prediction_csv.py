@@ -57,7 +57,16 @@ def test_parse_args_requires_classes():
     )
     assert args.classes == ["head-sex_0", "head-sex_2"]
     assert args.label_field == "ground_truth"
+    assert args.sample_tag is None
     assert args.dry_run is True
+    tagged = script.parse_args(
+        ["--dataset", "BBM08S_head", "--csv", "preds.csv", "--classes", "head-sex_0", "--sample-tag", "sex_lfwa"]
+    )
+    assert tagged.sample_tag == "sex_lfwa"
+    with pytest.raises(SystemExit):
+        script.parse_args(
+            ["--dataset", "BBM08S_head", "--csv", "preds.csv", "--classes", "head-sex_0", "--sample-tag", "bad tag"]
+        )
     with pytest.raises(SystemExit):
         script.parse_args(["--dataset", "BBM08S_head", "--csv", "preds.csv"])
     with pytest.raises(SystemExit):
@@ -191,7 +200,17 @@ def test_update_writes_only_the_class_tags_and_dry_run_leaves_the_dataset(tmp_pa
         table = tmp_path / "predictions.csv"
         write_csv(table, rows)
         dry_args = script.parse_args(
-            ["--dataset", dataset.name, "--csv", str(table), "--classes", "head-sex_0,head-sex_2", "--dry-run"]
+            [
+                "--dataset",
+                dataset.name,
+                "--csv",
+                str(table),
+                "--classes",
+                "head-sex_0,head-sex_2",
+                "--sample-tag",
+                "sex_lfwa",
+                "--dry-run",
+            ]
         )
         assert script.run(dry_args, dataset=dataset) == 0
         dry_report = capsys.readouterr().out
@@ -207,6 +226,9 @@ def test_update_writes_only_the_class_tags_and_dry_run_leaves_the_dataset(tmp_pa
         assert "missing_detection=1" in dry_report
         assert "missing_sample=1" in dry_report
         assert "missing_key=1" in dry_report
+        assert "sample_tag=sex_lfwa" in dry_report
+        assert "tagged_samples=1" in dry_report
+        assert dataset[sample_id].tags == ["keep"]
         assert dataset[sample_id].ground_truth.detections[0].tags == [
             "sex_2",
             "eval_err",
@@ -216,7 +238,16 @@ def test_update_writes_only_the_class_tags_and_dry_run_leaves_the_dataset(tmp_pa
         ]
 
         update_args = script.parse_args(
-            ["--dataset", dataset.name, "--csv", str(table), "--classes", "head-sex_0,head-sex_2"]
+            [
+                "--dataset",
+                dataset.name,
+                "--csv",
+                str(table),
+                "--classes",
+                "head-sex_0,head-sex_2",
+                "--sample-tag",
+                "sex_lfwa",
+            ]
         )
         assert script.run(update_args, dataset=dataset) == 0
         capsys.readouterr()
@@ -230,7 +261,8 @@ def test_update_writes_only_the_class_tags_and_dry_run_leaves_the_dataset(tmp_pa
         assert detections[3].tags == ["sex_2", "pred_sex_2"]
         assert detections[4].tags == ["sex_2"]
         assert detections[5].tags == ["sex_2", "eval_err", "pred_sex_0", "eval_err_class"]
-        assert dataset[sample_id].tags == ["keep"]
+        assert dataset[sample_id].tags == ["keep", "sex_lfwa"]
+        assert dataset[other_id].tags == ["keep"]
         assert dataset[other_id].ground_truth.detections[0].tags == ["sex_0"]
 
         issues = list(
@@ -255,6 +287,8 @@ def test_update_writes_only_the_class_tags_and_dry_run_leaves_the_dataset(tmp_pa
         assert "mode=update" in second
         assert "updated=0" in second
         assert "unchanged=3" in second
+        assert "tagged_samples=1" in second
+        assert dataset[sample_id].tags == ["keep", "sex_lfwa"]
     finally:
         dataset.delete()
 

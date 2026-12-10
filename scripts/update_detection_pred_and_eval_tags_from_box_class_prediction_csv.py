@@ -14,7 +14,10 @@ refreshes only the selected class ``pred_*`` tags, ``pred_skip``, and
 Rows are matched on ``sample_id`` and ``detection_id``. A box whose
 ``cx,cy,w,h`` no longer matches is left unchanged and reported. A row with no
 prediction clears the selected class tags and ``eval_err_class``, then sets
-``pred_skip``. A scored row clears ``pred_skip``.
+``pred_skip``. A scored row clears ``pred_skip``. ``--sample-tag`` appends that
+tag to every sample listed in the CSV and present in the dataset, including
+samples whose detection tags do not change. A sample that already has the tag
+is not tagged twice. A dry run does not write it.
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ SKIP_TAG = "pred_skip"
 GEOMETRY_TOLERANCE = 1e-6
 DEFAULT_LABEL_FIELD = "ground_truth"
 CLASS_PART = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
+SAMPLE_TAG = re.compile(r"[A-Za-z0-9_]+")
 SAMPLE_ID = re.compile(r"[0-9a-fA-F]{24}")
 BOX_COLUMNS = ("cx", "cy", "w", "h")
 PRED_COLUMNS = ("pred_class_id", "pred_class_name", "pred_confidence")
@@ -81,6 +85,7 @@ class ApplyResult:
     skipped_value: int = 0
     empty_pred: int = 0
     eval_err: int = 0
+    tagged_samples: int = 0
     written: dict[str, int] = field(default_factory=dict)
     issues: list[dict[str, str]] = field(default_factory=list)
 
@@ -104,6 +109,14 @@ def class_stem(name: str) -> str:
 def pred_tag(name: str) -> str:
     """Prediction tag managed for one class."""
     return f"pred_{class_stem(name)}"
+
+
+def sample_tag(value: str) -> str:
+    """Parse one sample tag made of letters, digits, and underscores."""
+    stripped = value.strip()
+    if SAMPLE_TAG.fullmatch(stripped) is None:
+        raise argparse.ArgumentTypeError("sample tag must use letters, digits, and underscores")
+    return stripped
 
 
 def class_list(value: str) -> list[str]:
@@ -142,6 +155,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_LABEL_FIELD,
         type=nonempty,
         help=f"Detections field to update (default: {DEFAULT_LABEL_FIELD}).",
+    )
+    parser.add_argument(
+        "--sample-tag",
+        default=None,
+        type=sample_tag,
+        help="Append this tag to every sample listed in the CSV.",
     )
     parser.add_argument(
         "--dry-run",
@@ -328,6 +347,8 @@ def apply_predictions(
     classes: list[str],
     label_field: str,
     dry_run: bool,
+    *,
+    sample_tag: str | None = None,
 ) -> ApplyResult:
     """Update detection tags. Returns counts; the dataset changes only when ``dry_run`` is false."""
     result = ApplyResult(csv_rows=len(rows), written={class_stem(name): 0 for name in classes})
@@ -404,9 +425,28 @@ def apply_predictions(
         else:
             result.unchanged += 1
 
+    csv_samples = {row.sample_id for row in pending if row.sample_id in labels}
+    result.tagged_samples = len(csv_samples) if sample_tag else 0
     if updates and not dry_run:
         dataset.set_values(label_field, updates, key_field="id")
+    if sample_tag and csv_samples and not dry_run:
+        append_sample_tag(dataset, csv_samples, sample_tag)
     return result
+
+
+def append_sample_tag(dataset: fo.Dataset, sample_ids: set[str], tag: str) -> None:
+    """Append ``tag`` to samples that do not already carry it."""
+    valid = [sample_id for sample_id in sample_ids if SAMPLE_ID.fullmatch(sample_id)]
+    if not valid:
+        return
+    found_ids, found_tags = dataset.select(valid).values(["id", "tags"])
+    updates: dict[str, list[str]] = {}
+    for sample_id, tags in zip(found_ids, found_tags, strict=True):
+        current = [str(item) for item in (tags or [])]
+        if tag not in current:
+            updates[str(sample_id)] = [*current, tag]
+    if updates:
+        dataset.set_values("tags", updates, key_field="id")
 
 
 def load_labels(
@@ -474,6 +514,9 @@ def report_values(args: argparse.Namespace, result: ApplyResult, report: Path) -
     }
     for name in args.classes:
         values[pred_tag(name)] = result.written[class_stem(name)]
+    if args.sample_tag:
+        values["sample_tag"] = args.sample_tag
+        values["tagged_samples"] = result.tagged_samples
     values["issues"] = len(result.issues)
     values["csv_path"] = report
     return values
@@ -491,7 +534,14 @@ def run(args: argparse.Namespace, dataset: fo.Dataset | None = None) -> int:
     if dataset is None:
         dataset = load_dataset(args.dataset)
     require_detections_field(dataset, args.label_field)
-    result = apply_predictions(dataset, rows, args.classes, args.label_field, args.dry_run)
+    result = apply_predictions(
+        dataset,
+        rows,
+        args.classes,
+        args.label_field,
+        args.dry_run,
+        sample_tag=args.sample_tag,
+    )
     report = write_issues(args.dataset, result.issues)
     print_report(report_values(args, result, report))
     accounted = (

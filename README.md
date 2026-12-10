@@ -499,13 +499,14 @@ uv run python scripts/export_coco_keypoints.py --dataset BBM08S_head --out-dir /
 
 给 `ImageClassifierFromDetectBox` 用。选图和 `--classes` 与上面的 YOLO 导出相同：sample tag 取并集，`head-eye_open_0` 表示类别 `head` 且带 tag `eye_open_0`，`class_id` 是该名字在 `--classes` 里的序号。一次命令一个 split，写出 `<split>.csv` 和同名 `.json`。表头是 `sample_id,detection_id,path_img,class_name,class_id,cx,cy,w,h,img_w,img_h`。`sample_id` 和 `detection_id` 用来把后来的预测对回同一个框。没有 id 的框会让导出停下。`path_img` 相对 CSV 所在目录，指向原图。没有匹配框的图不写行，计入 `negative_images`。一个框都没有则停下，不写文件。已有同名 csv 或 json 时不覆盖。库本身不改。
 
-测试写出的扩展表可以用 `update_detection_pred_and_eval_tags_from_box_class_prediction_csv.py` 写回。`--classes` 的顺序必须和导出时一致。`head-sex_2` 只新增或刷新框标签 `pred_sex_2`，不改 `detection.label`。预测和真值不同时打 `eval_err_class`，不动属性回写用的 `eval_err`。没跑到的框会清掉这一组类别 `pred_*` 和 `eval_err_class`，并打上 `pred_skip`。有预测的框会清掉 `pred_skip`。框对不上时不改库，问题行写到 `tmp/`。一次命令一张 CSV。
+测试写出的扩展表可以用 `update_detection_pred_and_eval_tags_from_box_class_prediction_csv.py` 写回。`--classes` 的顺序必须和导出时一致。`head-sex_2` 只新增或刷新框标签 `pred_sex_2`，不改 `detection.label`。预测和真值不同时打 `eval_err_class`，不动属性回写用的 `eval_err`。没跑到的框会清掉这一组类别 `pred_*` 和 `eval_err_class`，并打上 `pred_skip`。有预测的框会清掉 `pred_skip`。`--sample-tag` 把这个标签加到 CSV 里每一张已经在库中的样本上，用来在 FiftyOne 里定位这批数据。已经有的不重复加。框对不上时不改库，问题行写到 `tmp/`。一次命令一张 CSV。
 
 ```bash
 uv run python scripts/update_detection_pred_and_eval_tags_from_box_class_prediction_csv.py \
   --dataset BBM08S_head \
   --csv /path/to/test_lfwa.csv \
   --classes head-sex_0,head-sex_2 \
+  --sample-tag sex_lfwa \
   --dry-run
 ```
 
