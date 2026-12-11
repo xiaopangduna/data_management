@@ -486,6 +486,8 @@ uv run python scripts/export_coco_keypoints.py --dataset BBM08S_head --out-dir /
 
 uv run python scripts/export_coco_keypoints.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/face_keypoint/v001_68 --split train_68 --sample-tags kpt68_train --keypoints-field keypoints_68 
 
+uv run scripts/export_box_and_attrs_to_csv.py --dataset public_data  --out-dir /home/xiaopangdun/project/deep_learning/src/train/tmp/dataset/head-atr --sample-tags lfwa_train --labels head --fields age:0-3,eye_open:0-2,has_glasses:0-2,has_hat:0-2,race:0-2,sex:0-2 
+
 ```
 
 默认软链原图。无框图保留为空 txt。`--label-field` 默认 `ground_truth`。`--split` 控制 `images/<split>` 和 `labels/<split>` 目录名，默认 `train`。

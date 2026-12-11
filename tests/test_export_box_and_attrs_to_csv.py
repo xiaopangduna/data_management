@@ -229,7 +229,7 @@ def test_collect_rows_freezes_geometry_and_keeps_other_labels(tmp_path):
         "dataset": "BBM08S_head",
         "label_field": "ground_truth",
         "sample_tags": ["test_v401"],
-        "tag_matching": "all",
+        "tag_matching": "union",
         "labels": ["head"],
         "fields": ["age:0-3", "eye_open:0-2"],
         "columns": export.columns_for([export.FieldSpec("age", 0, 3), export.FieldSpec("eye_open", 0, 2)]),
@@ -327,6 +327,14 @@ def test_export_freezes_boxes_and_leaves_the_dataset(tmp_path):
             ["test_v401"],
             [fo.Detection(label="head", bounding_box=[0.1, 0.1, 0.2, 0.2], tags=["face_frontal"])],
         )
+        skipped = tmp_path / "images" / "c.jpg"
+        save_image(skipped)
+        add_image(
+            dataset,
+            skipped,
+            ["other"],
+            [fo.Detection(label="head", bounding_box=[0.2, 0.2, 0.2, 0.2], tags=["occluded"])],
+        )
         out_dir = tmp_path / "snapshot"
         args = export.parse_args(
             [
@@ -343,10 +351,10 @@ def test_export_freezes_boxes_and_leaves_the_dataset(tmp_path):
             ]
         )
         summary = export.export_dataset(args, dataset)
-        assert summary["boxes"] == 2
-        assert summary["images"] == 1
-        assert summary["samples"] == 1
-        assert summary["tag_matching"] == "all"
+        assert summary["boxes"] == 3
+        assert summary["images"] == 2
+        assert summary["samples"] == 2
+        assert summary["tag_matching"] == "union"
         assert summary["columns"] == [
             "sample_id",
             "detection_id",
@@ -376,7 +384,7 @@ def test_export_freezes_boxes_and_leaves_the_dataset(tmp_path):
         assert summary["csv"] == csv_name
         with (out_dir / csv_name).open(newline="", encoding="utf-8") as handle:
             rows = list(csv.DictReader(handle))
-        assert sorted(row["tags"] for row in rows) == ["", "changed|face_side"]
+        assert sorted(row["tags"] for row in rows) == ["", "changed|face_side", "face_frontal"]
         by_tags = {row["tags"]: row for row in rows}
         tagged = by_tags["changed|face_side"]
         assert tagged["sample_id"] == sample_id
@@ -397,7 +405,8 @@ def test_export_freezes_boxes_and_leaves_the_dataset(tmp_path):
         assert by_tags[""]["cx"] == "0.5"
         assert by_tags[""]["attr_age_0"] == ""
         assert by_tags[""]["attr_age_3"] == ""
-        assert "face_frontal" not in {row["tags"] for row in rows}
+        assert "face_frontal" in {row["tags"] for row in rows}
+        assert "occluded" not in {row["tags"] for row in rows}
         assert "class_id" not in rows[0]
         stored_tags = [list(det.tags or []) for det in dataset[sample_id].ground_truth.detections]
         assert ["face_side", "eval_err", "pred_face_frontal", "changed", "face_side"] in stored_tags

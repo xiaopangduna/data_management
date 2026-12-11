@@ -1,7 +1,7 @@
 """Export FiftyOne boxes and tags to a frozen CSV.
 
 One row per detection whose label is listed in ``--labels``. A sample is included
-only when it has every ``--sample-tags`` value. Geometry is written once as
+when it has any ``--sample-tags`` value. Geometry is written once as
 YOLO ``cx,cy,w,h``. Ground-truth detection tags are joined with ``|`` after
 dropping ``eval_*`` and ``pred_*``. ``--fields age:0-3`` writes one 0/1 column
 per value, ``attr_age_0`` through ``attr_age_3``. A stored integer sets that
@@ -131,7 +131,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--sample-tags",
         required=True,
         type=name_list,
-        help="Sample must have every tag.",
+        help="Comma-separated sample tags. A sample matches when it has any tag (union).",
     )
     parser.add_argument(
         "--labels",
@@ -297,7 +297,7 @@ def collect_rows(
 
 
 def matching_view(dataset, sample_tags: list[str], label_field: str):
-    """Samples that contain every requested tag, with the detections field checked."""
+    """Samples that contain any requested tag, with the detections field checked."""
     import fiftyone as fo
 
     if dataset.media_type != "image":
@@ -308,7 +308,7 @@ def matching_view(dataset, sample_tags: list[str], label_field: str):
     missing = sorted(set(sample_tags) - set(dataset.distinct("tags")))
     if missing:
         raise ValueError(f"Unknown sample tags: {', '.join(missing)}")
-    view = dataset.match_tags(sample_tags, bool=True, all=True)
+    view = dataset.match_tags(sample_tags, bool=True, all=False)
     if len(view) == 0:
         raise ValueError("No samples match the requested tags")
     return view
@@ -373,7 +373,7 @@ def export_dataset(args: argparse.Namespace, dataset=None) -> dict[str, object]:
         "dataset": args.dataset,
         "label_field": args.label_field,
         "sample_tags": list(args.sample_tags),
-        "tag_matching": "all",
+        "tag_matching": "union",
         "labels": list(args.labels),
         "fields": [spec.text() for spec in args.fields],
         "columns": columns_for(list(args.fields)),
