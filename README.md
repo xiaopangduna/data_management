@@ -488,6 +488,12 @@ uv run python scripts/export_coco_keypoints.py --dataset BBM08S_head --out-dir /
 
 uv run scripts/export_box_and_attrs_to_csv.py --dataset public_data  --out-dir /home/xiaopangdun/project/deep_learning/src/train/tmp/dataset/head-atr --sample-tags lfwa_train --labels head --fields age:0-3,eye_open:0-2,has_glasses:0-2,has_hat:0-2,race:0-2,sex:0-2 
 
+uv run scripts/update_detection_pred_and_eval_tags_from_box_attr_prediction_csv.py \
+  --dataset public_data \
+  --csv /home/xiaopangdun/project/deep_learning/src/train/logs/face_attr_LFWA_4_age0-3_mobilenet_v3/version_7/public_data_lfwa_train_head_age0-3_eye_open0-2_has_glasses0-2_has_hat0-2_race0-2_sex0-2.csv \
+  --attrs age_0,age_1,age_2,age_3,eye_open_0,eye_open_2,has_glasses_0,has_glasses_2,has_hat_0,has_hat_2,race_0,race_2,sex_0,sex_2 \
+  --dry-run
+
 ```
 
 默认软链原图。无框图保留为空 txt。`--label-field` 默认 `ground_truth`。`--split` 控制 `images/<split>` 和 `labels/<split>` 目录名，默认 `train`。
