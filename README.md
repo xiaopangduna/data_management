@@ -247,12 +247,12 @@ tags 填多个，例如 ["train", "big_face"]
 3. **filter** 粘贴 JSON（页面不接受 Python 的 `F(...)`），回车：
 
 ```json
-{"$setIsSubset": [["eval_err", "pred_eye_open_0"], "$$this.tags"]}
+{"$setIsSubset": [["err_attr_eye_open"], "$$this.tags"]}
 ```
 
 4. **only_matches** 保持 `True`，**trajectories** 保持 `False`，各回车一次。
 
-网格只留下同时带这两个标签的框。另外两批把 `pred_eye_open_0` 换成 `pred_eye_open_2` 或 `pred_background`。左上角视图下拉里的 **Save current filters as view** 可保存；视图栏右侧清空按钮回到完整数据集。
+网格只留下带 `err_attr_eye_open` 的框。年龄、眼镜换成 `err_attr_age`、`err_attr_has_glasses`。要同时具备多个标签，把它们都放进这个数组。左上角视图下拉里的 **Save current filters as view** 可保存；视图栏右侧清空按钮回到完整数据集。
 
 ## 测试
 
@@ -488,6 +488,7 @@ uv run python scripts/export_coco_keypoints.py --dataset BBM08S_head --out-dir /
 
 uv run scripts/export_box_and_attrs_to_csv.py --dataset public_data  --out-dir /home/xiaopangdun/project/deep_learning/src/train/tmp/dataset/head-atr --sample-tags lfwa_train --labels head --fields age:0-3,eye_open:0-2,has_glasses:0-2,has_hat:0-2,race:0-2,sex:0-2 
 
+# 属性预测写回。不一致时按族打 err_attr_age、err_attr_eye_open 等，不写也不删除已有的 eval_err。只刷新本次 --attrs 覆盖的族。
 uv run scripts/update_detection_pred_and_eval_tags_from_box_attr_prediction_csv.py \
   --dataset public_data \
   --csv /home/xiaopangdun/project/deep_learning/src/train/logs/face_attr_LFWA_4_age0-3_mobilenet_v3/version_7/public_data_lfwa_train_head_age0-3_eye_open0-2_has_glasses0-2_has_hat0-2_race0-2_sex0-2.csv \
@@ -507,7 +508,7 @@ uv run scripts/update_detection_pred_and_eval_tags_from_box_attr_prediction_csv.
 
 给 `ImageClassifierFromDetectBox` 用。选图和 `--classes` 与上面的 YOLO 导出相同：sample tag 取并集，样本带有任一 `--sample-tags` 即入选。`head-eye_open_0` 表示类别 `head` 且带 tag `eye_open_0`，`class_id` 是该名字在 `--classes` 里的序号。一次命令写出 `<name>.csv` 和同名 `.json`，文件名是 `--sample-tags` 按给出的顺序用 `_` 拼起来。表头是 `sample_id,detection_id,path_img,class_name,class_id,cx,cy,w,h,img_w,img_h`。`sample_id` 和 `detection_id` 用来把后来的预测对回同一个框。没有 id 的框会让导出停下。`path_img` 相对 CSV 所在目录，指向原图。没有匹配框的图不写行，计入 `negative_images`。一个框都没有则停下，不写文件。已有同名 csv 或 json 时不覆盖。库本身不改。
 
-测试写出的扩展表可以用 `update_detection_pred_and_eval_tags_from_box_class_prediction_csv.py` 写回。`--classes` 的顺序必须和导出时一致。`head-sex_2` 只新增或刷新框标签 `pred_sex_2`，不改 `detection.label`。预测和真值不同时打 `eval_err_class`，不动属性回写用的 `eval_err`。没跑到的框会清掉这一组类别 `pred_*` 和 `eval_err_class`，并打上 `pred_skip`。有预测的框会清掉 `pred_skip`。`--sample-tag` 把这个标签加到 CSV 里每一张已经在库中的样本上，用来在 FiftyOne 里定位这批数据。已经有的不重复加。框对不上时不改库，问题行写到 `tmp/`。一次命令一张 CSV。
+测试写出的扩展表可以用 `update_detection_pred_and_eval_tags_from_box_class_prediction_csv.py` 写回。`--classes` 的顺序必须和导出时一致。`head-sex_2` 只新增或刷新框标签 `pred_sex_2`，不改 `detection.label`。预测和真值不同时打 `eval_err_class`，不动属性回写的 `err_attr_*` 和已有的 `eval_err`。没跑到的框会清掉这一组类别 `pred_*` 和 `eval_err_class`，并打上 `pred_skip`。有预测的框会清掉 `pred_skip`。`--sample-tag` 把这个标签加到 CSV 里每一张已经在库中的样本上，用来在 FiftyOne 里定位这批数据。已经有的不重复加。框对不上时不改库，问题行写到 `tmp/`。一次命令一张 CSV。
 
 ```bash
 uv run python scripts/update_detection_pred_and_eval_tags_from_box_class_prediction_csv.py \

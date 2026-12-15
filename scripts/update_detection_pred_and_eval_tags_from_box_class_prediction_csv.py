@@ -7,9 +7,9 @@ one tag to write. ``pred_class_id`` must be that name's index in ``--classes``.
 An empty ``class_name`` writes the prediction and skips comparison. A different
 ``class_name`` from the selected list sets ``eval_err_class``. Any other
 ground-truth cell leaves the box unchanged. The box, label, attribute fields,
-and every other tag stay as they are, including ``eval_err``. Running again
-refreshes only the selected class ``pred_*`` tags, ``pred_skip``, and
-``eval_err_class``.
+and every other tag stay as they are, including ``eval_err`` and ``err_attr_*``.
+Running again refreshes only the selected class ``pred_*`` tags, ``pred_skip``,
+and ``eval_err_class``.
 
 Rows are matched on ``sample_id`` and ``detection_id``. A box whose
 ``cx,cy,w,h`` no longer matches is left unchanged and reported. A row with no

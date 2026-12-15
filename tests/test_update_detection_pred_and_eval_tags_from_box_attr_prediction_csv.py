@@ -74,12 +74,12 @@ def test_boxes_match_allows_float_noise_and_rejects_a_moved_box():
 
 
 def test_decide_tags_keeps_unselected_tags_and_is_stable():
-    tags = ["age_2", "has_glasses_0", "pred_age_0", "pred_age_2", "eval_err"]
+    tags = ["age_2", "has_glasses_0", "pred_age_0", "pred_age_2", "eval_err", "err_attr_sex"]
     row = prediction_row(pred=("0.99", "0.10"), threshold=("0.39", ""), truth=("1", "0"))
     decision = script.decide_tags(tags, row, ATTRS)
     assert decision.issue is None
-    assert decision.tags == ["age_2", "has_glasses_0", "pred_age_0", "pred_age_2"]
-    assert decision.eval_err is False
+    assert decision.tags == ["age_2", "has_glasses_0", "pred_age_0", "eval_err", "err_attr_sex", "pred_age_2"]
+    assert decision.err_families == ()
     assert decision.written == ("age_2",)
     assert decision.changed is True
     again = script.decide_tags(decision.tags, row, ATTRS)
@@ -89,16 +89,20 @@ def test_decide_tags_keeps_unselected_tags_and_is_stable():
 
 def test_decide_tags_flags_disagreement_and_blank_scores():
     false_calls = prediction_row(pred=("0.10", "0.80"), threshold=("0.39", "0.38"), truth=("1", "0"))
-    decision = script.decide_tags(["age_3"], false_calls, ATTRS)
-    assert decision.tags == ["age_3", "pred_age_3", "eval_err"]
-    assert decision.eval_err is True
+    decision = script.decide_tags(["age_3", "err_attr_sex"], false_calls, ATTRS)
+    assert decision.tags == ["age_3", "err_attr_sex", "pred_age_3", "err_attr_age"]
+    assert decision.err_families == ("age",)
     assert decision.written == ("age_3",)
 
     blank = prediction_row(pred=("", ""), threshold=("0.39", "0.38"), truth=("1", "0"))
-    cleared = script.decide_tags(["age_2", "pred_age_2", "pred_age_3", "eval_err", "changed"], blank, ATTRS)
+    cleared = script.decide_tags(
+        ["age_2", "pred_age_2", "pred_age_3", "eval_err", "err_attr_age", "err_attr_sex", "changed"],
+        blank,
+        ATTRS,
+    )
     assert cleared.empty_pred is True
-    assert cleared.tags == ["age_2", "changed"]
-    assert cleared.eval_err is False
+    assert cleared.tags == ["age_2", "eval_err", "err_attr_sex", "changed"]
+    assert cleared.err_families == ()
 
     partial = prediction_row(pred=("0.90", ""), threshold=("0.39", "0.38"), truth=("1", "0"))
     rejected = script.decide_tags(["age_2"], partial, ATTRS)
@@ -109,14 +113,14 @@ def test_decide_tags_flags_disagreement_and_blank_scores():
     unlabeled = prediction_row(pred=("0.90", "0.10"), threshold=("0.39", "0.38"), truth=("", ""))
     missing_truth = script.decide_tags(["pred_age_0", "eval_err"], unlabeled, ATTRS)
     assert missing_truth.issue is None
-    assert missing_truth.tags == ["pred_age_0", "pred_age_2"]
-    assert missing_truth.eval_err is False
+    assert missing_truth.tags == ["pred_age_0", "eval_err", "pred_age_2"]
+    assert missing_truth.err_families == ()
     assert missing_truth.written == ("age_2",)
 
     mixed = prediction_row(pred=("0.90", "0.80"), threshold=("0.39", "0.38"), truth=("", "0"))
     compared = script.decide_tags(["age_2"], mixed, ATTRS)
-    assert compared.tags == ["age_2", "pred_age_2", "pred_age_3", "eval_err"]
-    assert compared.eval_err is True
+    assert compared.tags == ["age_2", "pred_age_2", "pred_age_3", "err_attr_age"]
+    assert compared.err_families == ("age",)
     assert compared.written == ("age_2", "age_3")
 
     invalid = prediction_row(pred=("0.90", "0.10"), threshold=("0.39", "0.38"), truth=("x", "0"))
@@ -125,7 +129,26 @@ def test_decide_tags_flags_disagreement_and_blank_scores():
     at_default = prediction_row(pred=("0.50", "0.49"), threshold=("", ""), truth=("1", "0"))
     defaulted = script.decide_tags([], at_default, ATTRS)
     assert defaulted.written == ("age_2",)
-    assert defaulted.eval_err is False
+    assert defaulted.err_families == ()
+
+
+def test_decide_tags_flags_only_the_family_that_disagrees():
+    names = ["age_2", "has_glasses_0"]
+    values = {
+        "pred_attr_age_2": "0.99",
+        "threshold_attr_age_2": "0.39",
+        "attr_age_2": "1",
+        "pred_attr_has_glasses_0": "0.10",
+        "threshold_attr_has_glasses_0": "0.39",
+        "attr_has_glasses_0": "1",
+    }
+    row = script.CsvRow(2, "sample", "detection", script.yolo_center(BOX), values)
+    decision = script.decide_tags(["age_2", "err_attr_age", "err_attr_sex"], row, names)
+    assert decision.tags == ["age_2", "err_attr_sex", "pred_age_2", "err_attr_has_glasses"]
+    assert decision.err_families == ("has_glasses",)
+    assert decision.written == ("age_2",)
+    assert script.attr_family("eye_open_0") == "eye_open"
+    assert script.attr_family("has_glasses") == "has_glasses"
 
 
 def test_read_prediction_csv_rejects_a_missing_column_and_a_duplicate(tmp_path):
@@ -226,7 +249,7 @@ def test_update_writes_only_selected_tags_and_dry_run_leaves_the_dataset(tmp_pat
         assert "attrs=age_2,age_3" in dry_report
         assert "updated=3" in dry_report
         assert "empty_pred=1" in dry_report
-        assert "eval_err=1" in dry_report
+        assert "err_attr_age=1" in dry_report
         assert "pred_age_2=1" in dry_report
         assert "pred_age_3=1" in dry_report
         assert "skipped_geometry=1" in dry_report
@@ -248,15 +271,15 @@ def test_update_writes_only_selected_tags_and_dry_run_leaves_the_dataset(tmp_pat
         capsys.readouterr()
         dataset.reload()
         detections = dataset[sample_id].ground_truth.detections
-        assert detections[0].tags == ["age_2", "has_glasses_0", "pred_age_0", "pred_age_2"]
+        assert detections[0].tags == ["age_2", "has_glasses_0", "pred_age_0", "eval_err", "pred_age_2"]
         assert detections[0].bounding_box == BOX
         assert detections[0].label == "head"
         assert detections[0].get_attribute_value("age") == 2
         assert detections[1].tags == ["age_0", "pred_age_2", "eval_err"]
-        assert detections[2].tags == ["age_2", "changed"]
+        assert detections[2].tags == ["age_2", "eval_err", "changed"]
         assert detections[3].tags == ["age_2", "pred_age_2"]
         assert detections[4].tags == ["age_2"]
-        assert detections[5].tags == ["age_3", "pred_age_3", "eval_err"]
+        assert detections[5].tags == ["age_3", "pred_age_3", "err_attr_age"]
         assert dataset[sample_id].tags == ["keep"]
         assert dataset[other_id].ground_truth.detections[0].tags == ["age_0"]
 

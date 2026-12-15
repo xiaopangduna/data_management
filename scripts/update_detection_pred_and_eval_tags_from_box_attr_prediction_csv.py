@@ -4,14 +4,20 @@
 ``attr_age_2`` is read when that column is present. A probability at or above
 that row's threshold becomes the tag ``pred_age_2``. An empty threshold uses
 0.5. An empty or missing ground-truth cell writes the prediction tag and skips
-comparison. ``eval_err`` is set when a selected attribute has a 0/1 label and
-the prediction disagrees. Any other ground-truth cell leaves the box unchanged.
-The box, label, attribute fields, and every other tag stay as they are. Running
-again refreshes only the selected ``pred_*`` tags and ``eval_err``.
+comparison. A name ending in ``_<digits>`` belongs to the family before that
+suffix, so ``age_2`` and ``age_3`` are family ``age``. When any selected
+attribute in a family has a 0/1 label and the prediction disagrees, the box
+gets ``err_attr_<family>``, for example ``err_attr_age``. Any other
+ground-truth cell leaves the box unchanged. The box, label, attribute fields,
+and every other tag stay as they are, including an existing ``eval_err`` and
+``err_attr_*`` tags for families not listed in ``--attrs``. Running again
+refreshes only the selected ``pred_*`` tags and the ``err_attr_*`` tags of
+those families.
 
 Rows are matched on ``sample_id`` and ``detection_id``. A box whose
 ``cx,cy,w,h`` no longer matches is left unchanged and reported. A row with no
-probabilities clears the selected prediction tags and ``eval_err`` for that box.
+probabilities clears the selected prediction tags and those families'
+``err_attr_*`` tags for that box.
 """
 
 from __future__ import annotations
@@ -28,11 +34,12 @@ import fiftyone as fo
 
 logger = logging.getLogger(__name__)
 
-EVAL_TAG = "eval_err"
+ERR_PREFIX = "err_attr_"
 DEFAULT_THRESHOLD = 0.5
 GEOMETRY_TOLERANCE = 1e-6
 DEFAULT_LABEL_FIELD = "ground_truth"
 ATTR_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
+ATTR_FAMILY = re.compile(r"^(?P<family>.+)_\d+$")
 SAMPLE_ID = re.compile(r"[0-9a-fA-F]{24}")
 BOX_COLUMNS = ("cx", "cy", "w", "h")
 ISSUE_FIELDS = ("issue", "sample_id", "detection_id", "detail")
@@ -56,7 +63,7 @@ class Decision:
     tags: list[str]
     changed: bool
     empty_pred: bool
-    eval_err: bool
+    err_families: tuple[str, ...]
     written: tuple[str, ...]
     issue: str | None = None
     detail: str = ""
@@ -76,7 +83,7 @@ class ApplyResult:
     missing_key: int = 0
     skipped_value: int = 0
     empty_pred: int = 0
-    eval_err: int = 0
+    err_attr: dict[str, int] = field(default_factory=dict)
     written: dict[str, int] = field(default_factory=dict)
     issues: list[dict[str, str]] = field(default_factory=list)
 
@@ -123,6 +130,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Print the plan and write the issue CSV without changing tags.",
     )
     return parser.parse_args(argv)
+
+
+def attr_family(name: str) -> str:
+    """Family for ``age_2`` is ``age``. A name with no trailing index is its own family."""
+    match = ATTR_FAMILY.fullmatch(name)
+    if match is None:
+        return name
+    return match.group("family")
+
+
+def attr_families(names: list[str]) -> list[str]:
+    """Unique families in first-seen order."""
+    return list(dict.fromkeys(attr_family(name) for name in names))
 
 
 def score_columns(names: list[str]) -> list[str]:
@@ -228,19 +248,21 @@ def parse_threshold(text: str) -> float:
 def decide_tags(tags: object, row: CsvRow, names: list[str]) -> Decision:
     """Return the tags this box should carry for the selected attributes."""
     original = [tag for tag in list(tags or [])]
+    families = attr_families(names)
     managed = {f"pred_{name}" for name in names}
-    kept = [tag for tag in original if tag not in managed and tag != EVAL_TAG]
+    managed.update(f"{ERR_PREFIX}{family}" for family in families)
+    kept = [tag for tag in original if tag not in managed]
     predictions = [row.values[f"pred_attr_{name}"] for name in names]
     if all(value == "" for value in predictions):
         return Decision(
             tags=kept,
             changed=kept != original,
             empty_pred=True,
-            eval_err=False,
+            err_families=(),
             written=(),
         )
     if any(value == "" for value in predictions):
-        return Decision(original, False, False, False, (), "bad_pred", "partial scores")
+        return Decision(original, False, False, (), (), "bad_pred", "partial scores")
 
     chosen: list[str] = []
     written: list[str] = []
@@ -250,24 +272,23 @@ def decide_tags(tags: object, row: CsvRow, names: list[str]) -> Decision:
             probability = parse_probability(row.values[f"pred_attr_{name}"])
             threshold = parse_threshold(row.values[f"threshold_attr_{name}"])
         except ValueError as error:
-            return Decision(original, False, False, False, (), "bad_pred", f"{name}: {error}")
+            return Decision(original, False, False, (), (), "bad_pred", f"{name}: {error}")
         truth = row.values[f"attr_{name}"]
         if truth not in {"", "0", "1"}:
-            return Decision(original, False, False, False, (), "bad_label", f"{name}={truth}")
+            return Decision(original, False, False, (), (), "bad_label", f"{name}={truth}")
         positive = probability >= threshold
         if positive:
             chosen.append(f"pred_{name}")
             written.append(name)
-        if truth != "" and positive != (truth == "1"):
-            mismatched.append(name)
-    new_tags = [*kept, *chosen]
-    if mismatched:
-        new_tags.append(EVAL_TAG)
+        family = attr_family(name)
+        if truth != "" and positive != (truth == "1") and family not in mismatched:
+            mismatched.append(family)
+    new_tags = [*kept, *chosen, *(f"{ERR_PREFIX}{family}" for family in mismatched)]
     return Decision(
         tags=new_tags,
         changed=new_tags != original,
         empty_pred=False,
-        eval_err=bool(mismatched),
+        err_families=tuple(mismatched),
         written=tuple(written),
     )
 
@@ -308,7 +329,11 @@ def apply_predictions(
     dry_run: bool,
 ) -> ApplyResult:
     """Update detection tags. Returns counts; the dataset changes only when ``dry_run`` is false."""
-    result = ApplyResult(csv_rows=len(rows), written={name: 0 for name in names})
+    result = ApplyResult(
+        csv_rows=len(rows),
+        err_attr={family: 0 for family in attr_families(names)},
+        written={name: 0 for name in names},
+    )
     pending: list[CsvRow] = []
     for row in rows:
         if not row.sample_id or not row.detection_id:
@@ -370,8 +395,8 @@ def apply_predictions(
         result.matched += 1
         if decision.empty_pred:
             result.empty_pred += 1
-        if decision.eval_err:
-            result.eval_err += 1
+        for family in decision.err_families:
+            result.err_attr[family] += 1
         for name in decision.written:
             result.written[name] += 1
         if decision.changed:
@@ -448,8 +473,9 @@ def report_values(args: argparse.Namespace, result: ApplyResult, report: Path) -
         "missing_key": result.missing_key,
         "skipped_value": result.skipped_value,
         "empty_pred": result.empty_pred,
-        "eval_err": result.eval_err,
     }
+    for family in attr_families(args.attrs):
+        values[f"{ERR_PREFIX}{family}"] = result.err_attr[family]
     for name in args.attrs:
         values[f"pred_{name}"] = result.written[name]
     values["issues"] = len(result.issues)
