@@ -486,7 +486,7 @@ uv run python scripts/export_coco_keypoints.py --dataset BBM08S_head --out-dir /
 
 uv run python scripts/export_coco_keypoints.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/face_keypoint/v001_68 --split train_68 --sample-tags kpt68_train --keypoints-field keypoints_68 
 
-uv run scripts/export_box_and_attrs_to_csv.py --dataset public_data  --out-dir /home/xiaopangdun/project/deep_learning/src/train/tmp/dataset/head-atr --sample-tags lfwa_train --labels head --fields age:0-3,eye_open:0-2,has_glasses:0-2,has_hat:0-2,race:0-2,sex:0-2 
+uv run scripts/export_box_and_attrs_to_csv.py --dataset public_data  --out-dir /home/xiaopangdun/project/deep_learning/src/train/tmp/dataset/head-atr --sample-tags lfwa_train --labels head --fields age:0-4,eye_open:0-2,has_glasses:0-2,has_hat:0-2,race:0-2,sex:0-2 
 
 # 属性预测写回。不一致时按族打 err_attr_age、err_attr_eye_open 等，不写也不删除已有的 eval_err。只刷新本次 --attrs 覆盖的族。
 uv run scripts/update_detection_pred_and_eval_tags_from_box_attr_prediction_csv.py \

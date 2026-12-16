@@ -62,7 +62,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--sample-tags",
         required=True,
         type=name_list,
-        help="Require ALL of these sample tags.",
+        help="Comma-separated sample tags. A sample matches when it has any tag (union).",
     )
     parser.add_argument(
         "--classes",
@@ -352,7 +352,7 @@ def run(args: argparse.Namespace) -> int:
     field = dataset.get_field(args.label_field)
     if not issubclass(field.document_type, fo.Detections):
         raise ValueError(f"Field '{args.label_field}' is not Detections")
-    view = dataset.match_tags(args.sample_tags, bool=True, all=True)
+    view = dataset.match_tags(args.sample_tags, bool=True, all=False)
     sample_ids = [str(sample_id) for sample_id in view.values("id")]
     if not sample_ids:
         raise ValueError("No samples matched --sample-tags.")
