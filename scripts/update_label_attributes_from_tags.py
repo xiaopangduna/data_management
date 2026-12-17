@@ -281,7 +281,9 @@ def apply_attributes(
     unchanged = 0
     issues: list[dict[str, str]] = []
     overwrites: list[dict[str, str]] = []
-    for sample in dataset.select(sample_ids).iter_samples(autosave=not dry_run):
+    view = dataset.select(sample_ids)
+    logger.info("Updating %s samples", len(sample_ids))
+    for sample in view.iter_samples(progress=True, autosave=not dry_run):
         label = sample[label_field] if dataset.has_field(label_field) else None
         detections = list(getattr(label, "detections", None) or [])
         sample_changed = False
@@ -353,6 +355,7 @@ def run(args: argparse.Namespace) -> int:
     if not issubclass(field.document_type, fo.Detections):
         raise ValueError(f"Field '{args.label_field}' is not Detections")
     view = dataset.match_tags(args.sample_tags, bool=True, all=False)
+    logger.info("Matching samples")
     sample_ids = [str(sample_id) for sample_id in view.values("id")]
     if not sample_ids:
         raise ValueError("No samples matched --sample-tags.")
