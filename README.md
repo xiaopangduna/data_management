@@ -402,58 +402,11 @@ uv run python scripts/export_yolo.py \
   --sample-tags train \
   --classes head-age_0
 
-#导出v001数据集
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head/v001_baby_head --split train_v001 --sample-tags train_v001 --classes head-age_0
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head/v001_baby_head --split test_v002 --sample-tags test_v002 --classes head-age_0
-
-#导出v002数据集
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head/v002_baby_head_adult_head/ --split train --sample-tags train_v002 --classes baby_head,adult_head
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head/v002_baby_head_adult_head/ --split test --sample-tags test --classes baby_head,adult_head
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head/v002_baby_head_adult_head/ --split test_v002 --sample-tags test_v002 --classes baby_head,adult_head
-
-#导出v003数据集
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head/v003_baby_head/ --split train_v003 --sample-tags train_v003 --classes head-age_0
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head/v003_baby_head/ --split test_v002 --sample-tags test_v002 --classes head-age_0
-
-
-# 导出 v004 
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head/v004_baby_head/ --split train_v004 --sample-tags train_v004 --classes head-age_0
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head/v004_baby_head/ --split test_v002 --sample-tags test_v002 --classes head-age_0
-
-# 导出 v005
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head/v005_baby_head/ --split train_v005 --sample-tags train_v005 --classes head-age_0
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head/v005_baby_head/ --split test_v002 --sample-tags test_v002 --classes head-age_0 --export-media copy
-
-#导出v006数据集
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head/v006_baby_head/ --split train_v006 --sample-tags train_v006 --classes head-age_0
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head/v006_baby_head/ --split test_v002 --sample-tags test_v002 --classes head-age_0
-
-#导出v007数据集
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head/v007_baby_head/ --split train_v007 --sample-tags train_v007 --classes head-age_0
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head/v007_baby_head/ --split test_v002 --sample-tags test_v002 --classes head-age_0
 
 #导出v008数据集
 uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head/v008_baby_head/ --split train_v008 --sample-tags train_v008 --classes head-age_0
 uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head/v008_baby_head/ --split test_v002 --sample-tags test_v002 --classes head-age_0
 
-#导出v009数据集
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head/v009_baby_head/ --split train_v009 --sample-tags train_v009 --classes head-age_0
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head/v009_baby_head/ --split test_v002 --sample-tags test_v002 --classes head-age_0
-
-#导出v010数据集
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head/v010_baby_head/ --split train_v010 --sample-tags train_v010 --classes head-age_0
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head/v010_baby_head/ --split test_v002 --sample-tags test_v002 --classes head-age_0
-
-
-# 导出v011
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head/v011_baby_head/ --split train_v011 --sample-tags train_v011 --classes head-age_0
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head/v011_baby_head/ --split test_v003 --sample-tags test_v003 --classes head-age_0
-
-
-# 导出 v011
-uv run python scripts/export_yolo.py   --dataset BBM08S_head   --out-dir /home/huangwenhua/project/dataset/head/v011_head_age   --split train_v011   --sample-tags train_v011   --classes head-age_0,head-age_1,head-age_2   --dry-run
-
-uv run python scripts/export_yolo.py   --dataset BBM08S_head   --out-dir /home/huangwenhua/project/dataset/head/v011_head_age   --split train_v012   --sample-tags train_v012   --classes head-age_0,head-age_1,head-age_2,head-age_3
 
 #导出v021数据集
 uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head_body/v021_baby_head_body/ --split train_v003 --sample-tags train_v021 --classes head-age_0,baby_body
