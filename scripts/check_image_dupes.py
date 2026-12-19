@@ -5,7 +5,9 @@ duplicates). ``--hamming-max N`` also drops a later image when its pHash is
 within Hamming distance ``N`` of an already kept image (``batch_near``).
 With ``--dataset``, also matches FiftyOne by ``sha256`` / ``phash``;
 ``--hamming-max`` widens that pHash match from an exact hash to distance <= N.
-Writes a CSV under ``tmp/``. Copies ``new`` and ``corrupt`` into ``--out-dir``;
+Files whose suffix is not a supported image type are counted as ``non_image``
+and copied into ``--out-dir/non_image``. Writes a CSV under ``tmp/``.
+Copies ``new``, ``corrupt``, and ``non_image`` into ``--out-dir``;
 ``--save-dupes`` also copies ``exact_dup``, ``near_dup``, ``batch_dup``, and
 ``batch_near``. Outputs use ``{sha256}{ext}`` flat names by default. Does not
 modify the dataset.
@@ -42,6 +44,7 @@ STATUS_NEAR = "near_dup"
 STATUS_BATCH = "batch_dup"
 STATUS_BATCH_NEAR = "batch_near"
 STATUS_CORRUPT = "corrupt"
+STATUS_NON_IMAGE = "non_image"
 ALL_STATUSES = frozenset(
     {
         STATUS_NEW,
@@ -50,6 +53,7 @@ ALL_STATUSES = frozenset(
         STATUS_BATCH,
         STATUS_BATCH_NEAR,
         STATUS_CORRUPT,
+        STATUS_NON_IMAGE,
     }
 )
 DUP_STATUSES = frozenset(
@@ -182,18 +186,68 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=False,
         help=(
             "Also copy exact_dup, near_dup, batch_dup, and batch_near "
-            "(default: off). new and corrupt are always copied unless --dry-run."
+            "(default: off). new, corrupt, and non_image are always copied "
+            "unless --dry-run."
         ),
     )
     parser.add_argument("--dry-run", action="store_true", help="Write CSV only; do not write media.")
     return parser.parse_args(argv)
 
 
-def list_images(root: Path, recursive: bool, suffixes: frozenset[str]) -> list[Path]:
+def list_files(root: Path, recursive: bool) -> list[Path]:
     paths = root.rglob("*") if recursive else root.iterdir()
-    return sorted(
-        path for path in paths if path.is_file() and path.suffix.lower() in suffixes
-    )
+    return sorted(path for path in paths if path.is_file())
+
+
+def list_images(root: Path, recursive: bool, suffixes: frozenset[str]) -> list[Path]:
+    return [path for path in list_files(root, recursive) if path.suffix.lower() in suffixes]
+
+
+def list_non_images(root: Path, recursive: bool) -> list[Path]:
+    """Return files whose suffix is not a supported image type."""
+    return [
+        path
+        for path in list_files(root, recursive)
+        if path.suffix.lower() not in IMAGE_SUFFIXES
+    ]
+
+
+def rows_for_non_images(
+    paths: list[Path],
+    out_dir: Path,
+    compute_sha256: Callable[[Path], str],
+    *,
+    rename_by_hash: bool,
+) -> list[dict[str, str]]:
+    """CSV rows for files that are not supported images. Copied to ``non_image/``."""
+    rows: list[dict[str, str]] = []
+    for path in paths:
+        suffix = path.suffix.lower()
+        sha256 = ""
+        try:
+            sha256 = normalize_hash(compute_sha256(path))
+        except OSError:
+            sha256 = ""
+        canonical = hash_filename(sha256, path) if sha256 else ""
+        out_path = destination_for(
+            out_dir,
+            path,
+            STATUS_NON_IMAGE,
+            rename_by_hash=rename_by_hash,
+            sha256=sha256,
+        )
+        rows.append(
+            empty_row(
+                path,
+                status=STATUS_NON_IMAGE,
+                sha256=sha256,
+                out_filepath=str(out_path),
+                canonical_sha256_name=canonical,
+                issue="not_image",
+                detail=suffix or "no_suffix",
+            )
+        )
+    return rows
 
 
 def normalize_hash(value: object) -> str:
@@ -781,6 +835,7 @@ def run(args: argparse.Namespace, fo=None, compute_sha256=None, compute_phash=No
     builtin_io = sha_was_default and (not need_phash or phash_was_default)
 
     images = list_images(images_dir, args.recursive, args.suffixes)
+    non_images = list_non_images(images_dir, args.recursive)
     rows = hash_and_classify(
         images,
         by_sha,
@@ -796,6 +851,14 @@ def run(args: argparse.Namespace, fo=None, compute_sha256=None, compute_phash=No
         builtin_io=builtin_io,
         phash_from_image=phash_from_image,
     )
+    rows.extend(
+        rows_for_non_images(
+            non_images,
+            out_dir,
+            compute_sha256,
+            rename_by_hash=args.rename_by_hash,
+        )
+    )
     to_write, rows, skipped_dest, skipped_dupes = plan_materialize(
         rows, save_dupes=args.save_dupes
     )
@@ -808,6 +871,7 @@ def run(args: argparse.Namespace, fo=None, compute_sha256=None, compute_phash=No
     print(f"save_dupes={'on' if args.save_dupes else 'off'}")
     print(f"workers={args.workers}")
     print(f"scanned={len(images)}")
+    print(f"non_image={len(non_images)}")
     print(f"new={count_status(rows, STATUS_NEW)}")
     print(f"exact_dup={count_status(rows, STATUS_EXACT)}")
     print(f"near_dup={count_status(rows, STATUS_NEAR)}")

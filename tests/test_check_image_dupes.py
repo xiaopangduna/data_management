@@ -389,6 +389,8 @@ def test_list_images_respects_suffixes(tmp_path):
     (images_dir / "c.txt").write_text("x")
     listed = check.list_images(images_dir, False, frozenset({".jpg"}))
     assert [path.name for path in listed] == ["a.jpg"]
+    non_images = check.list_non_images(images_dir, False)
+    assert [path.name for path in non_images] == ["c.txt"]
 
 
 def test_folder_only_mode_no_dataset(tmp_path, monkeypatch, capsys):
@@ -402,6 +404,8 @@ def test_folder_only_mode_no_dataset(tmp_path, monkeypatch, capsys):
     good = save_rgb(images_dir / "good.jpg", (4, 5, 6))
     bad = images_dir / "bad.jpg"
     bad.write_bytes(good.read_bytes()[: max(40, len(good.read_bytes()) // 4)])
+    (images_dir / "notes.txt").write_text("not an image")
+    (images_dir / "README").write_text("also not an image")
 
     args = check.parse_args(
         ["--images-dir", str(images_dir), "--out-dir", str(out_dir)]
@@ -415,8 +419,18 @@ def test_folder_only_mode_no_dataset(tmp_path, monkeypatch, capsys):
     assert "batch_dup=1" in output
     assert "batch_near=0" in output
     assert "corrupt=1" in output
+    assert "non_image=2" in output
     assert "exact_dup=0" in output and "near_dup=0" in output
-    assert (tmp_path / "tmp" / "check_image_dupes_folder.csv").is_file()
+    report = tmp_path / "tmp" / "check_image_dupes_folder.csv"
+    assert report.is_file()
+    report_text = report.read_text(encoding="utf-8")
+    assert "non_image" in report_text
+    assert "notes.txt" in report_text
+    assert "README" in report_text
+    notes_digest = sha(b"not an image")
+    readme_digest = sha(b"also not an image")
+    assert (out_dir / "non_image" / f"{notes_digest}.txt").is_file()
+    assert (out_dir / "non_image" / readme_digest).is_file()
     assert "skipped_dup_copies=1" in output
     assert (out_dir / "new").is_dir()
     assert not (out_dir / "batch_dup").exists()
