@@ -6,11 +6,13 @@ within Hamming distance ``N`` of an already kept image (``batch_near``).
 With ``--dataset``, also matches FiftyOne by ``sha256`` / ``phash``;
 ``--hamming-max`` widens that pHash match from an exact hash to distance <= N.
 Files whose suffix is not a supported image type are counted as ``non_image``
-and copied into ``--out-dir/non_image``. Writes a CSV under ``tmp/``.
-Copies ``new``, ``corrupt``, and ``non_image`` into ``--out-dir``;
-``--save-dupes`` also copies ``exact_dup``, ``near_dup``, ``batch_dup``, and
-``batch_near``. Outputs use ``{sha256}{ext}`` flat names by default. Does not
-modify the dataset.
+and copied into ``--out-dir/non_image``. Decoded images with EXIF rotation,
+suffix/format mismatch, animation, or empty size are ``abnormal``. Writes a
+CSV under ``tmp/``. Copies ``new``, ``corrupt``, ``abnormal``, and
+``non_image`` into ``--out-dir``; corrupt files are also copied into
+``abnormal/``. ``--save-dupes`` also copies ``exact_dup``, ``near_dup``,
+``batch_dup``, and ``batch_near``. Outputs use ``{sha256}{ext}`` flat names by
+default. Does not modify the dataset.
 """
 
 from __future__ import annotations
@@ -44,6 +46,7 @@ STATUS_NEAR = "near_dup"
 STATUS_BATCH = "batch_dup"
 STATUS_BATCH_NEAR = "batch_near"
 STATUS_CORRUPT = "corrupt"
+STATUS_ABNORMAL = "abnormal"
 STATUS_NON_IMAGE = "non_image"
 ALL_STATUSES = frozenset(
     {
@@ -53,9 +56,21 @@ ALL_STATUSES = frozenset(
         STATUS_BATCH,
         STATUS_BATCH_NEAR,
         STATUS_CORRUPT,
+        STATUS_ABNORMAL,
         STATUS_NON_IMAGE,
     }
 )
+EXIF_ORIENTATION = 274
+SUFFIX_FORMAT = {
+    ".bmp": "BMP",
+    ".gif": "GIF",
+    ".jpeg": "JPEG",
+    ".jpg": "JPEG",
+    ".png": "PNG",
+    ".tif": "TIFF",
+    ".tiff": "TIFF",
+    ".webp": "WEBP",
+}
 DUP_STATUSES = frozenset(
     {
         STATUS_EXACT,
@@ -186,8 +201,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=False,
         help=(
             "Also copy exact_dup, near_dup, batch_dup, and batch_near "
-            "(default: off). new, corrupt, and non_image are always copied "
-            "unless --dry-run."
+            "(default: off). new, corrupt, abnormal, and non_image are always "
+            "copied unless --dry-run."
         ),
     )
     parser.add_argument("--dry-run", action="store_true", help="Write CSV only; do not write media.")
@@ -344,13 +359,15 @@ class PhashIndex:
 
 
 class Probe(NamedTuple):
-    """Hashes for one image, or a corrupt outcome before classification."""
+    """Hashes for one image, or a corrupt/abnormal outcome before classification."""
 
     path: Path
     sha256: str
     phash: str
     issue: str
     detail: str
+    abnormal: str = ""
+    abnormal_detail: str = ""
 
 
 def probe_with_callables(
@@ -370,6 +387,15 @@ def probe_with_callables(
     if validate_error is not None:
         issue = "truncated" if "truncated" in validate_error.lower() else "decode_error"
         return Probe(path, sha256, "", issue, validate_error)
+
+    try:
+        abnormal, abnormal_detail = inspect_image(path)
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
+        message = str(error)
+        issue = "truncated" if "truncated" in message.lower() else "decode_error"
+        return Probe(path, sha256, "", issue, message)
+    if abnormal:
+        return Probe(path, sha256, "", "", "", abnormal, abnormal_detail)
 
     phash = ""
     if need_phash:
@@ -394,6 +420,9 @@ def probe_builtin(path: Path, phash_from_image: Callable | None, need_phash: boo
     try:
         with Image.open(io.BytesIO(data)) as image:
             image.load()
+            abnormal, abnormal_detail = inspect_opened_image(path, image)
+            if abnormal:
+                return Probe(path, sha256, "", "", "", abnormal, abnormal_detail)
             if need_phash:
                 assert phash_from_image is not None
                 try:
@@ -430,6 +459,34 @@ def validate_image(path: Path) -> str | None:
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
         return str(error)
     return None
+
+
+def inspect_opened_image(path: Path, image: Image.Image) -> tuple[str, str]:
+    """Return ``(issue, detail)`` for a decoded image that should not be imported."""
+    width, height = image.size
+    if width <= 0 or height <= 0:
+        return "empty_size", f"{width}x{height}"
+    expected = SUFFIX_FORMAT.get(path.suffix.lower())
+    if expected and image.format and image.format != expected:
+        return "format_mismatch", f"suffix={path.suffix.lower()} format={image.format}"
+    frames = getattr(image, "n_frames", 1) or 1
+    if frames > 1:
+        return "animated", str(frames)
+    orientation = None
+    try:
+        orientation = image.getexif().get(EXIF_ORIENTATION)
+    except (OSError, ValueError, AttributeError, SyntaxError):
+        orientation = None
+    if orientation not in (None, 1):
+        return "exif_orientation", str(orientation)
+    return "", ""
+
+
+def inspect_image(path: Path) -> tuple[str, str]:
+    """Open ``path`` and inspect it for import-blocking abnormalities."""
+    with Image.open(path) as image:
+        image.load()
+        return inspect_opened_image(path, image)
 
 
 def build_hash_indexes(
@@ -572,6 +629,32 @@ def classify_image(
     )
 
 
+def row_for_abnormal(
+    probe: Probe,
+    out_dir: Path,
+    *,
+    rename_by_hash: bool,
+) -> dict[str, str]:
+    """Build the abnormal CSV row for a decoded image that should be reviewed."""
+    canonical = hash_filename(probe.sha256, probe.path) if probe.sha256 else ""
+    out_path = destination_for(
+        out_dir,
+        probe.path,
+        STATUS_ABNORMAL,
+        rename_by_hash=rename_by_hash,
+        sha256=probe.sha256,
+    )
+    return empty_row(
+        probe.path,
+        status=STATUS_ABNORMAL,
+        sha256=probe.sha256,
+        out_filepath=str(out_path),
+        canonical_sha256_name=canonical,
+        issue=probe.abnormal,
+        detail=probe.abnormal_detail,
+    )
+
+
 def row_for_probe_issue(
     probe: Probe,
     out_dir: Path,
@@ -653,6 +736,10 @@ def hash_and_classify(
             rows.append(
                 row_for_probe_issue(probe_result, out_dir, rename_by_hash=rename_by_hash)
             )
+        elif probe_result.abnormal:
+            rows.append(
+                row_for_abnormal(probe_result, out_dir, rename_by_hash=rename_by_hash)
+            )
         elif sha256 in seen_sha256:
             first = seen_sha256[sha256]
             canonical = hash_filename(sha256, path)
@@ -726,11 +813,13 @@ def plan_materialize(
     rows: list[dict[str, str]],
     *,
     save_dupes: bool = False,
+    out_dir: Path | None = None,
 ) -> tuple[list[tuple[Path, Path]], list[dict[str, str]], int, int]:
     """Mark dest collisions on rows; return copies still to write.
 
     Duplicate statuses stay in the CSV with their planned ``out_filepath`` and
-    are left off the copy list unless ``save_dupes`` is set. Returns
+    are left off the copy list unless ``save_dupes`` is set. Corrupt files are
+    also queued for ``out_dir/abnormal`` when ``out_dir`` is set. Returns
     ``(to_write, rows, skipped_dest, skipped_dupes)``.
     """
     to_write: list[tuple[Path, Path]] = []
@@ -744,7 +833,8 @@ def plan_materialize(
             continue
         source = Path(row["filepath"])
         dest = Path(row["out_filepath"])
-        if dest.exists() or dest.is_symlink():
+        dest_taken = dest.exists() or dest.is_symlink()
+        if dest_taken:
             detail = row["detail"]
             row["detail"] = f"{detail};dest_exists" if detail else "dest_exists"
             if row["issue"]:
@@ -752,8 +842,14 @@ def plan_materialize(
             else:
                 row["issue"] = "dest_exists"
             skipped_dest += 1
-            continue
-        to_write.append((source, dest))
+        else:
+            to_write.append((source, dest))
+        if row["status"] == STATUS_CORRUPT and out_dir is not None:
+            abnormal_dest = out_dir / STATUS_ABNORMAL / dest.name
+            if abnormal_dest.exists() or abnormal_dest.is_symlink():
+                skipped_dest += 1
+            else:
+                to_write.append((source, abnormal_dest))
     return to_write, rows, skipped_dest, skipped_dupes
 
 
@@ -860,7 +956,7 @@ def run(args: argparse.Namespace, fo=None, compute_sha256=None, compute_phash=No
         )
     )
     to_write, rows, skipped_dest, skipped_dupes = plan_materialize(
-        rows, save_dupes=args.save_dupes
+        rows, save_dupes=args.save_dupes, out_dir=out_dir
     )
     report_name = args.dataset if match_dataset else FOLDER_REPORT_NAME
     report = write_report(report_name, rows)
@@ -878,6 +974,7 @@ def run(args: argparse.Namespace, fo=None, compute_sha256=None, compute_phash=No
     print(f"batch_dup={count_status(rows, STATUS_BATCH)}")
     print(f"batch_near={count_status(rows, STATUS_BATCH_NEAR)}")
     print(f"corrupt={count_status(rows, STATUS_CORRUPT)}")
+    print(f"abnormal={count_status(rows, STATUS_ABNORMAL)}")
     if match_dataset:
         print(f"missing_sha256={missing_sha256}")
         print(f"missing_phash={missing_phash}")

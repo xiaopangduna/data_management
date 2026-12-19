@@ -23,6 +23,15 @@ def save_rgb(path: Path, color: tuple[int, int, int]) -> Path:
     return path
 
 
+def save_oriented(path: Path, color: tuple[int, int, int], orientation: int = 6) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    image = Image.new("RGB", (8, 16), color=color)
+    exif = image.getexif()
+    exif[274] = orientation
+    image.save(path, format="JPEG", exif=exif)
+    return path
+
+
 def named_sha(path: Path) -> str:
     """Stable digests keyed by stem for classification tests."""
     return sha(path.stem.encode())
@@ -234,6 +243,32 @@ def test_corrupt_truncated_image(tmp_path):
     assert rows[0]["out_filepath"].endswith(f"corrupt/{rows[0]['sha256']}.jpg")
 
 
+def test_abnormal_exif_orientation_and_format_mismatch(tmp_path):
+    images_dir = tmp_path / "images"
+    out_dir = tmp_path / "out"
+    rotated = save_oriented(images_dir / "rotated.jpg", (1, 2, 3), orientation=6)
+    mismatched = images_dir / "fake.jpg"
+    Image.new("RGB", (8, 8), color=(4, 5, 6)).save(mismatched, format="PNG")
+
+    rows = check.hash_and_classify(
+        [rotated, mismatched],
+        {},
+        {},
+        out_dir,
+        lambda path: sha(path.read_bytes()),
+        named_phash,
+        rename_by_hash=True,
+        match_dataset=False,
+    )
+    assert rows[0]["status"] == "abnormal"
+    assert rows[0]["issue"] == "exif_orientation"
+    assert rows[0]["detail"] == "6"
+    assert rows[0]["out_filepath"].endswith(f"abnormal/{rows[0]['sha256']}.jpg")
+    assert rows[1]["status"] == "abnormal"
+    assert rows[1]["issue"] == "format_mismatch"
+    assert "PNG" in rows[1]["detail"]
+
+
 def test_batch_dup_keeps_first_for_dataset_match(tmp_path):
     images_dir = tmp_path / "images"
     out_dir = tmp_path / "out"
@@ -406,6 +441,7 @@ def test_folder_only_mode_no_dataset(tmp_path, monkeypatch, capsys):
     bad.write_bytes(good.read_bytes()[: max(40, len(good.read_bytes()) // 4)])
     (images_dir / "notes.txt").write_text("not an image")
     (images_dir / "README").write_text("also not an image")
+    rotated = save_oriented(images_dir / "rotated.jpg", (7, 8, 9), orientation=6)
 
     args = check.parse_args(
         ["--images-dir", str(images_dir), "--out-dir", str(out_dir)]
@@ -419,6 +455,7 @@ def test_folder_only_mode_no_dataset(tmp_path, monkeypatch, capsys):
     assert "batch_dup=1" in output
     assert "batch_near=0" in output
     assert "corrupt=1" in output
+    assert "abnormal=1" in output
     assert "non_image=2" in output
     assert "exact_dup=0" in output and "near_dup=0" in output
     report = tmp_path / "tmp" / "check_image_dupes_folder.csv"
@@ -435,6 +472,10 @@ def test_folder_only_mode_no_dataset(tmp_path, monkeypatch, capsys):
     assert (out_dir / "new").is_dir()
     assert not (out_dir / "batch_dup").exists()
     assert (out_dir / "corrupt").is_dir()
+    rotated_digest = sha(rotated.read_bytes())
+    bad_digest = sha(bad.read_bytes())
+    assert (out_dir / "abnormal" / f"{rotated_digest}.jpg").is_file()
+    assert (out_dir / "abnormal" / f"{bad_digest}.jpg").is_file()
 
     save_dir = tmp_path / "out_dupes"
     save_args = check.parse_args(

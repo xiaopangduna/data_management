@@ -273,7 +273,7 @@ uv run scripts/yolo_dir_to_box_crop_csv.py --data-root /home/huangwenhua/project
 
 ### 图片门禁
 
-任何新图先过图片门禁，再把 `new/` 交给 Step 1。不传 `--dataset` 时只检查文件夹自身：损坏 → `corrupt`，内容重复第 2+ 份 → `batch_dup`，其余 → `new`。`--hamming-max N` 再按 pHash 汉明距离做文件夹内近重复：按路径顺序走，与已经保留的图距离 ≤ N 的后到图 → `batch_near`，每组留最先遇到的一张（只和已保留图比，不做连通分量，避免一串渐变帧收成一张）。传入 `--dataset` 时再对照库做 `exact_dup` / `near_dup`；此时 `--hamming-max` 把库内 pHash 从完全相同放宽到距离 ≤ N。省略该参数时行为与以前相同。默认递归、输出打平 `{sha256}{ext}`、只 copy。默认只把 `new`、`corrupt` 和 `non_image` 拷进 `--out-dir`；`exact_dup`、`near_dup`、`batch_dup`、`batch_near` 仍写入 CSV，但不落盘。`--save-dupes` 才把这四种重复图一并拷贝。对照库时，库里的样本要已有 `sha256` 和 `phash`。
+任何新图先过图片门禁，再把 `new/` 交给 Step 1。不传 `--dataset` 时只检查文件夹自身：损坏 → `corrupt`，能打开但有 EXIF 旋转、后缀与实际格式不符、多帧动画或空尺寸 → `abnormal`，内容重复第 2+ 份 → `batch_dup`，其余 → `new`。`--hamming-max N` 再按 pHash 汉明距离做文件夹内近重复：按路径顺序走，与已经保留的图距离 ≤ N 的后到图 → `batch_near`，每组留最先遇到的一张（只和已保留图比，不做连通分量，避免一串渐变帧收成一张）。传入 `--dataset` 时再对照库做 `exact_dup` / `near_dup`；此时 `--hamming-max` 把库内 pHash 从完全相同放宽到距离 ≤ N。省略该参数时行为与以前相同。默认递归、输出打平 `{sha256}{ext}`、只 copy。默认只把 `new`、`corrupt`、`abnormal` 和 `non_image` 拷进 `--out-dir`；损坏图还会再拷一份到 `abnormal/`。`exact_dup`、`near_dup`、`batch_dup`、`batch_near` 仍写入 CSV，但不落盘。`--save-dupes` 才把这四种重复图一并拷贝。对照库时，库里的样本要已有 `sha256` 和 `phash`。
 
 ```bash
 # 仅检查文件夹（不连库）
@@ -297,12 +297,13 @@ uv run python scripts/check_image_dupes.py \
   --dry-run
 ```
 
-去掉 `--dry-run` 后落到 `--out-dir`。默认只有 `new/`、`corrupt/` 和 `non_image/`；`--save-dupes` 额外写出重复目录：
+去掉 `--dry-run` 后落到 `--out-dir`。默认只有 `new/`、`corrupt/`、`abnormal/` 和 `non_image/`；`--save-dupes` 额外写出重复目录：
 
 ```text
 staging/
   new/         # Step 1：import_images --images-dir .../new
   corrupt/     # 截断/损坏图
+  abnormal/    # 旋转、损坏、格式不符、多帧等异常图
   non_image/   # 后缀不是支持图片类型的文件
   exact_dup/   # --save-dupes：与库内容完全重复
   near_dup/    # --save-dupes：仅 phash 命中，人工复核
@@ -310,7 +311,7 @@ staging/
   batch_near/  # --save-dupes：与已保留图的 pHash 距离不超过 --hamming-max
 ```
 
-默认递归扫描；`--no-recursive` 只扫当前层。可用 `--suffixes .jpg,.png` 收窄扩展名；`--no-rename-by-hash` 保留原文件名。`--save-dupes` 把重复图也拷进对应状态目录（默认不拷）。扫描时统计后缀不在支持图片类型里的文件，汇总打印 `non_image=`，写入 CSV（`status=non_image`），并拷到 `--out-dir/non_image`。CSV：有库时 `tmp/check_image_dupes_<数据集>.csv`，无库时 `tmp/check_image_dupes_folder.csv`。
+默认递归扫描；`--no-recursive` 只扫当前层。可用 `--suffixes .jpg,.png` 收窄扩展名；`--no-rename-by-hash` 保留原文件名。`--save-dupes` 把重复图也拷进对应状态目录（默认不拷）。扫描时统计后缀不在支持图片类型里的文件，汇总打印 `non_image=`，写入 CSV（`status=non_image`），并拷到 `--out-dir/non_image`。能打开但带 EXIF 旋转、后缀与实际格式不符、多帧或空尺寸的图记为 `abnormal`，拷到 `--out-dir/abnormal`；损坏图除 `corrupt/` 外也会再拷一份到 `abnormal/`。CSV：有库时 `tmp/check_image_dupes_<数据集>.csv`，无库时 `tmp/check_image_dupes_folder.csv`。
 
 ### Step 1：导入图片
 
