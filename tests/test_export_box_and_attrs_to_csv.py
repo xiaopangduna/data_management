@@ -107,15 +107,15 @@ def test_parse_args_requires_labels_and_keeps_fields_optional():
         )
 
 
-def test_snapshot_names_join_filters_and_drop_field_colons():
+def test_snapshot_names_join_filters_and_keep_field_names_only():
     csv_name, json_name = export.snapshot_names(
         "public_data",
         ["lfwa"],
         ["head"],
         [export.FieldSpec("age", 0, 3), export.FieldSpec("eye_open", 0, 2)],
     )
-    assert csv_name == "public_data_lfwa_head_age0-3_eye_open0-2.csv"
-    assert json_name == "public_data_lfwa_head_age0-3_eye_open0-2.json"
+    assert csv_name == "public_data_lfwa_head_age_eye_open.csv"
+    assert json_name == "public_data_lfwa_head_age_eye_open.json"
     bare_csv, bare_json = export.snapshot_names("public_data", ["lfwa", "keep"], ["head"], [])
     assert bare_csv == "public_data_lfwa_keep_head.csv"
     assert bare_json == "public_data_lfwa_keep_head.json"

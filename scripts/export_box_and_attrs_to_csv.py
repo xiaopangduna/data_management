@@ -7,8 +7,8 @@ dropping ``eval_*`` and ``pred_*``. ``--fields age:0-3`` writes one 0/1 column
 per value, ``attr_age_0`` through ``attr_age_3``. A stored integer sets that
 column to 1 and the other values of the same field to 0. A missing attribute
 leaves those columns blank. The files in ``--out-dir`` are named from the
-dataset, sample tags, labels, and field ranges, for example
-``public_data_lfwa_head_age0-3_eye_open0-2.csv`` and the matching ``.json``.
+dataset, sample tags, labels, and field names, for example
+``public_data_lfwa_head_age_eye_open.csv`` and the matching ``.json``.
 The dataset is not modified.
 
 Example::
@@ -233,8 +233,8 @@ def snapshot_names(
     labels: list[str],
     fields: list[FieldSpec],
 ) -> tuple[str, str]:
-    """CSV and JSON names: dataset, tags, labels, then each ``nameLow-high``."""
-    field_parts = [f"{spec.name}{spec.low}-{spec.high}" for spec in fields]
+    """CSV and JSON names: dataset, tags, labels, then each field name."""
+    field_parts = [spec.name for spec in fields]
     stem = "_".join([dataset, *sample_tags, *labels, *field_parts])
     return f"{stem}.csv", f"{stem}.json"
 
