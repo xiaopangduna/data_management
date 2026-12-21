@@ -336,7 +336,7 @@ uv run python scripts/update_yolo_labels.py \
   --sample-tags head,train
 ```
 
-**CSV 框和整数字段**（如 LFWA 73 属性）：图片须已由 `import_images.py` 入库，并带有 `sha256`、`phash`、`metadata`。`path_img` 相对 CSV 所在目录。按文件 SHA-256 匹配，没有再按唯一 phash。框的 `label` 用该行 `class_name`；`--label` 可选，传入时覆盖。`class_id` 只校验（非负整数，同一 `class_name` 只能对应一个 id），不写入框。`attr_*` 写成框上的整数字段（去 `attr_`、小写、`-`→`_`、数字开头加 `n_`）。值可以是任意整数，不限于 0/1。`--attrs` 只更新列出的属性，可用 CSV 列名或写入后的字段名；不传则更新全部。`--attrs no_attr` 只更新框，不写属性，CSV 也可以没有 `attr_*` 列。
+**CSV 框和整数字段**（如 LFWA 73 属性）：图片须已由 `import_images.py` 入库，并带有 `sha256`、`phash`、`metadata`。`path_img` 相对 CSV 所在目录。按文件 SHA-256 匹配，没有再按唯一 phash。框的 `label` 用该行 `class_name`；`--label` 可选，传入时覆盖。`class_id` 只校验（非负整数，同一 `class_name` 只能对应一个 id），不写入框。`attr_`* 写成框上的整数字段（去 `attr_`、小写、`-`→`_`、数字开头加 `n_`）。值可以是任意整数，不限于 0/1。`--attrs` 只更新列出的属性，可用 CSV 列名或写入后的字段名；不传则更新全部。`--attrs no_attr` 只更新框，不写属性，CSV 也可以没有 `attr_*` 列。
 
 ```bash
 uv run python scripts/update_box_and_attrs_from_csv.py \
@@ -443,8 +443,8 @@ uv run python scripts/export_coco_keypoints.py --dataset BBM08S_head --out-dir /
 
 # 导出属性
 
- uv run scripts/export_box_and_attrs_to_csv.py --dataset public_data  --out-dir /home/xiaopangdun/project/deep_learning/src/train/dataset/head-atr --sample-tags lfwa_train,celeba_train,celeba_val,utkface_train --labels head --fields age:0-4,eye_open:0-2,has_glasses:0-2,has_hat:0-2,race:0-2,sex:0-2 
-uv run scripts/export_box_and_attrs_to_csv.py --dataset public_data  --out-dir /home/xiaopangdun/project/deep_learning/src/train/dataset/head-atr --sample-tags lfwa_test,celeba_test,utkface_test --labels head --fields age:0-4,eye_open:0-2,has_glasses:0-2,has_hat:0-2,race:0-2,sex:0-2 
+ uv run scripts/export_box_and_attrs_to_csv.py --dataset public_data  --out-dir /home/xiaopangdun/project/deep_learning/src/train/datasets/head-atr --sample-tags lfwa_train,celeba_train,celeba_val,utkface_train --labels head --fields age:0-4,eye_open:0-2,has_glasses:0-2,has_hat:0-2,race:0-2,sex:0-2 
+uv run scripts/export_box_and_attrs_to_csv.py --dataset public_data  --out-dir /home/xiaopangdun/project/deep_learning/src/train/datasets/head-atr --sample-tags lfwa_test,celeba_test,utkface_test --labels head --fields age:0-4,eye_open:0-2,has_glasses:0-2,has_hat:0-2,race:0-2,sex:0-2 
 
 
 # 属性预测写回。不一致时按族打 err_attr_age、err_attr_eye_open 等，不写也不删除已有的 eval_err。只刷新本次 --attrs 覆盖的族。
