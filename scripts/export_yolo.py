@@ -1,8 +1,9 @@
-"""Export the union of sample tags as a single YOLO detection dataset."""
+"""Export YOLO images, labels, and CSVs per tag, plus a combined CSV."""
 
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import re
 import sys
@@ -26,11 +27,11 @@ def names(value: str) -> list[str]:
     return items
 
 
-def split_name(value: str) -> str:
-    value = nonempty(value)
-    if value in {".", ".."} or "/" in value or "\\" in value:
-        raise argparse.ArgumentTypeError("must be a single folder name")
-    return value
+def sample_tags(value: str) -> list[str]:
+    tags = names(value)
+    if any(tag in {".", ".."} or "/" in tag or "\\" in tag or "\x00" in tag for tag in tags):
+        raise argparse.ArgumentTypeError("sample tags must be safe as folder names")
+    return tags
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -38,10 +39,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--dataset", required=True, type=nonempty)
     parser.add_argument("--label-field", default="ground_truth", type=nonempty)
     parser.add_argument("--out-dir", required=True, type=Path)
-    parser.add_argument("--split", default="train", type=split_name,
-                        help="Folder name under images/ and labels/. Default: train.")
-    parser.add_argument("--sample-tags", required=True, type=names,
-                        help="Comma-separated sample tags; match ANY tag (union).")
+    parser.add_argument("--sample-tags", required=True, type=sample_tags,
+                        help="Export each comma-separated tag separately and combine the CSV rows.")
     parser.add_argument(
         "--classes", type=names,
         help=(
@@ -168,6 +167,9 @@ def check_output(path: Path, split: str) -> None:
         raise ValueError(f"Output directory must not be a symlink: {path}")
     if path.exists() and not path.is_dir():
         raise ValueError(f"Output path must be a directory: {path}")
+    csv_path = path / f"{split}.csv"
+    if csv_path.is_symlink() or csv_path.exists():
+        raise ValueError(f"Split CSV already exists: {csv_path}")
     for subdir in (path / "images" / split, path / "labels" / split):
         if subdir.is_symlink():
             raise ValueError(f"Split directory must not be a symlink: {subdir}")
@@ -221,6 +223,7 @@ def make_exporter(
                     include_confidence=self.include_confidence,
                     use_masks=self.use_masks, tolerance=self.tolerance,
                 )
+            return image_path, labels_path
 
     return NamedYOLOExporter(
         export_dir=str(output), split=split, classes=classes,
@@ -228,12 +231,23 @@ def make_exporter(
     )
 
 
+def write_split_csv(path: Path, rows: list[tuple[str, str, str]]) -> None:
+    with path.open("x", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(("path_img", "path_label_detect_yolo", "sample_id"))
+        writer.writerows(rows)
+
+
 def export_dataset(args: argparse.Namespace) -> dict:
     import fiftyone as fo
 
     tag_export = parse_tag_classes(args.classes)
     output = args.out_dir.expanduser().absolute()
-    check_output(output, args.split)
+    csv_path = output / f"merged_{'_'.join(args.sample_tags)}.csv"
+    if csv_path.stem in args.sample_tags or csv_path.is_symlink() or csv_path.exists():
+        raise ValueError(f"Merged CSV path conflicts with an existing or planned CSV: {csv_path}")
+    for tag in args.sample_tags:
+        check_output(output, tag)
     dataset = fo.load_dataset(args.dataset)
     if dataset.media_type != "image":
         raise ValueError("Only image datasets are supported")
@@ -243,52 +257,58 @@ def export_dataset(args: argparse.Namespace) -> dict:
     missing_tags = sorted(set(args.sample_tags) - set(dataset.distinct("tags")))
     if missing_tags:
         raise ValueError(f"Unknown sample tags: {', '.join(missing_tags)}")
-    view = dataset.match_tags(args.sample_tags, all=False)
-    count = len(view)
-    if not count:
-        raise ValueError("No samples match the requested tags")
-
-    if args.classes is not None and tag_export is None:
-        view = view.filter_labels(
-            args.label_field, fo.ViewField("label").is_in(args.classes),
-            only_matches=False,
-        )
-
-    inspected = inspect_samples(view.iter_samples(), args.label_field, tag_export)
-    detected_classes = inspected["detected_classes"]
-    boxes = inspected["boxes"]
-    negatives = inspected["negative_images"]
+    views = {}
+    splits = {}
+    detected_classes: set[str] = set()
+    for tag in args.sample_tags:
+        view = dataset.match_tags([tag], all=False)
+        if args.classes is not None and tag_export is None:
+            view = view.filter_labels(
+                args.label_field, fo.ViewField("label").is_in(args.classes),
+                only_matches=False,
+            )
+        inspected = inspect_samples(view.iter_samples(), args.label_field, tag_export)
+        detected_classes.update(inspected.pop("detected_classes"))
+        views[tag] = view
+        splits[tag] = {"images": len(view), "csv_path": str(output / f"{tag}.csv"), **inspected}
 
     classes = args.classes if args.classes is not None else sorted(detected_classes)
     summary = {
         "dataset": args.dataset,
         "label_field": args.label_field,
         "tags": args.sample_tags,
-        "tag_matching": "union",
-        "split": args.split,
+        "tag_matching": "per_tag",
+        "splits": splits,
         "output_dir": str(output),
+        "csv_path": str(csv_path),
         "export_media": args.export_media,
         "filename_scheme": "class_prefix_global_sequence",
         "classes": classes,
-        "images": count,
-        "boxes": boxes,
-        "negative_images": negatives,
+        **{key: sum(split[key] for split in splits.values())
+           for key in ("images", "boxes", "negative_images")},
     }
     if tag_export is not None:
-        summary["omitted_boxes"] = inspected["omitted_boxes"]
-        summary["multi_tag_boxes"] = inspected["multi_tag_boxes"]
+        for key in ("omitted_boxes", "multi_tag_boxes"):
+            summary[key] = sum(split[key] for split in splits.values())
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     if args.dry_run:
         print("Dry run: no files written.")
         return summary
 
-    check_output(output, args.split)
-    view.export(
-        dataset_exporter=make_exporter(
-            output, classes, args.export_media, args.split, tag_export,
-        ),
-        label_field=args.label_field,
-    )
+    merged_rows = []
+    for tag, view in views.items():
+        rows = []
+        with make_exporter(output, classes, args.export_media, tag, tag_export) as exporter:
+            for sample in view.iter_samples():
+                image_path, labels_path = exporter.export_sample(sample.filepath, sample[args.label_field])
+                rows.append((
+                    image_path.relative_to(output).as_posix(),
+                    labels_path.relative_to(output).as_posix(),
+                    str(sample.id),
+                ))
+        write_split_csv(output / f"{tag}.csv", rows)
+        merged_rows.extend(rows)
+    write_split_csv(csv_path, merged_rows)
     (output / "export_summary.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )

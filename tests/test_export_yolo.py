@@ -1,7 +1,9 @@
 """Check generated names and real YOLO media/annotation pairing."""
+import csv
 import importlib.util
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import fiftyone as fo
 import pytest
@@ -21,21 +23,17 @@ def labels(*names):
     ])
 
 
-def test_cli_keeps_split_and_drops_exclude_tags():
+def test_cli_uses_sample_tags_and_rejects_split():
     args = export.parse_args([
-        "--dataset", "demo", "--out-dir", "out", "--sample-tags", "train",
+        "--dataset", "demo", "--out-dir", "out", "--sample-tags", "train,extra",
     ])
+    assert args.sample_tags == ["train", "extra"]
+    assert not hasattr(args, "split")
     assert not hasattr(args, "exclude_tags")
-    assert args.split == "train"
-    args = export.parse_args([
-        "--dataset", "demo", "--out-dir", "out", "--sample-tags", "train",
-        "--split", "train_v003",
-    ])
-    assert args.split == "train_v003"
     with pytest.raises(SystemExit):
         export.parse_args([
             "--dataset", "demo", "--out-dir", "out", "--sample-tags", "train",
-            "--exclude-tags", "dup_repeat_drop",
+            "--split", "train_v003",
         ])
 
 
@@ -69,6 +67,70 @@ def test_name_rules():
     unsafe = ["../baby/head", "头" * 100]
     name = export.export_stem(labels(*unsafe), unsafe, 5)
     assert "/" not in name and len(name.encode()) < 240
+
+
+def test_split_csv_pairs_exported_files_with_sample_ids(tmp_path, monkeypatch):
+    class Sample(dict):
+        pass
+
+    samples = []
+    for index, label in enumerate((labels("head"), None)):
+        image = tmp_path / str(index) / "same.jpg"
+        image.parent.mkdir()
+        Image.new("RGB", (10, 10), (index * 255, 0, 0)).save(image)
+        sample = Sample(ground_truth=label)
+        sample.filepath = str(image)
+        sample.id = f"sample-{index}"
+        sample.tags = ["validation", "extra"] if index == 0 else ["extra"]
+        samples.append(sample)
+
+    class View:
+        def __init__(self, selected):
+            self.samples = selected
+
+        def __len__(self):
+            return len(self.samples)
+
+        def iter_samples(self):
+            return iter(self.samples)
+
+    def match_tags(tags, all):
+        assert all is False
+        return View([sample for sample in samples if set(tags).intersection(sample.tags)])
+
+    dataset = SimpleNamespace(
+        media_type="image",
+        get_field_schema=lambda: {"ground_truth": fo.EmbeddedDocumentField(fo.Detections)},
+        distinct=lambda field: ["validation", "extra"],
+        match_tags=match_tags,
+    )
+    monkeypatch.setattr(fo, "load_dataset", lambda name: dataset)
+    output = tmp_path / "out"
+    args = export.parse_args([
+        "--dataset", "demo", "--out-dir", str(output),
+        "--sample-tags", "validation,extra",
+    ])
+    export.export_dataset(args)
+
+    def read_csv(name):
+        with (output / f"{name}.csv").open(newline="", encoding="utf-8") as handle:
+            reader = csv.DictReader(handle)
+            assert reader.fieldnames == ["path_img", "path_label_detect_yolo", "sample_id"]
+            return list(reader)
+
+    merged_rows = []
+    for tag, expected in [("validation", samples[:1]), ("extra", samples)]:
+        rows = read_csv(tag)
+        assert [row["sample_id"] for row in rows] == [sample.id for sample in expected]
+        for row, sample in zip(rows, expected):
+            image = Path(row["path_img"])
+            annotation = Path(row["path_label_detect_yolo"])
+            assert image.parent == Path("images") / tag
+            assert annotation == Path("labels") / tag / image.with_suffix(".txt").name
+            assert (output / image).read_bytes() == Path(sample.filepath).read_bytes()
+            assert bool((output / annotation).read_text()) == (sample["ground_truth"] is not None)
+        merged_rows.extend(rows)
+    assert read_csv("merged_validation_extra") == merged_rows
 
 
 @pytest.mark.parametrize("mode", ["copy", "symlink"])

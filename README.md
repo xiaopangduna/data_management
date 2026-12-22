@@ -395,7 +395,7 @@ App 里用 `dup_repeat_drop` / `dup_near_drop` 复核，按 `dup_group` 分组�
 
 ### Step 3：导出 YOLO 训练
 
-按 tag **并集**筛样本，写出一份目录。不再按去重 tag 排除样本，筛选在制作 sample tag 时完成。`--out-dir` 可以已有其它 split；本次 `--split` 对应的 `images/<split>` 和 `labels/<split>` 须为空或不存在。`dataset.yaml` 会合并已有 split。
+`--sample-tags` 中每个标签独立导出 `images/<tag>/`、`labels/<tag>/` 和 `<tag>.csv`，同一样本命中多个标签时会在各标签下保留。所有标签共用同一类别顺序。另按参数顺序拼接各 CSV 的数据行，例如 `train,extra` 生成 `merged_train_extra.csv`。本次的图片和标签目录须为空或不存在，CSV 须不存在。`dataset.yaml` 会保留已有的其它导出项。
 
 ```bash
 uv run python scripts/export_yolo.py \
@@ -406,33 +406,33 @@ uv run python scripts/export_yolo.py \
 
 
 #导出v008数据集
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head/v008_baby_head/ --split train_v008 --sample-tags train_v008 --classes head-age_0
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head/v008_baby_head/ --split test_v002 --sample-tags test_v002 --classes head-age_0
+uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head/v008_baby_head/ --sample-tags train_v008 --classes head-age_0
+uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head/v008_baby_head/ --sample-tags test_v002 --classes head-age_0
 
 
 #导出v021数据集
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head_body/v021_baby_head_body/ --split train_v003 --sample-tags train_v021 --classes head-age_0,baby_body
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head_body/v021_baby_head_body/ --split test_v002 --sample-tags test_v002 --classes head-age_0,baby_body
+uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head_body/v021_baby_head_body/ --sample-tags train_v021 --classes head-age_0,baby_body
+uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/head_body/v021_baby_head_body/ --sample-tags test_v002 --classes head-age_0,baby_body
 
 #导出v301数据集
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/eye/v301_eye/ --split train_v301 --sample-tags train_v301 --classes head-eye_open_0,head-eye_open_1,head-eye_open_2
+uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/eye/v301_eye/ --sample-tags train_v301 --classes head-eye_open_0,head-eye_open_1,head-eye_open_2
 
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/eye/v301_eye/ --split test_v301 --sample-tags test_v301 --classes head-eye_open_0,head-eye_open_1,head-eye_open_2 --export-media copy
+uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/eye/v301_eye/ --sample-tags test_v301 --classes head-eye_open_0,head-eye_open_1,head-eye_open_2 --export-media copy
 
 # 导出v302数据集
 
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/eye/v302_eye/ --split train_v302 --sample-tags train_v302 --classes head-eye_open_0,head-eye_open_1,head-eye_open_2
+uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/eye/v302_eye/ --sample-tags train_v302 --classes head-eye_open_0,head-eye_open_1,head-eye_open_2
 
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/eye/v302_eye/ --split test_v302 --sample-tags test_v302 --classes head-eye_open_0,head-eye_open_1,head-eye_open_2 --export-media copy
+uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/eye/v302_eye/ --sample-tags test_v302 --classes head-eye_open_0,head-eye_open_1,head-eye_open_2 --export-media copy
 
 # 导出v401 
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/face/v401_face/ --split train_v401 --sample-tags train_v401 --classes head-face_frontal,head-face_side,head-face_head
+uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/face/v401_face/ --sample-tags train_v401 --classes head-face_frontal,head-face_side,head-face_head
 
 # 导出v402
 
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/face/v402_face/ --split train_v402 --sample-tags train_v402 --classes head-face_frontal,head-face_side,head-face_head
+uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/face/v402_face/ --sample-tags train_v402 --classes head-face_frontal,head-face_side,head-face_head
 
-uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/face/v402_face/ --split test_v402 --sample-tags test_v402 --classes head-face_frontal,head-face_side,head-face_head --export-media copy
+uv run scripts/export_yolo.py --dataset BBM08S_head --out-dir /home/huangwenhua/project/dataset/face/v402_face/ --sample-tags test_v402 --classes head-face_frontal,head-face_side,head-face_head --export-media copy
 
 # 导出关键点
 uv run python scripts/export_coco_keypoints.py --dataset BBM08S_head --out-dir /path/to/v001_face_42/train --split train --sample-tags kpt_train --keypoints-field keypoints --dry-run
@@ -456,7 +456,7 @@ uv run scripts/update_detection_pred_and_eval_tags_from_box_attr_prediction_csv.
 
 ```
 
-默认软链原图。无框图保留为空 txt。`--label-field` 默认 `ground_truth`。`--split` 控制 `images/<split>` 和 `labels/<split>` 目录名，默认 `train`。
+默认软链原图。无框图保留为空 txt。`--label-field` 默认 `ground_truth`。CSV 包含 `path_img`、`path_label_detect_yolo` 和 `sample_id`，路径相对 CSV 所在目录。
 
 `--classes` 里带 `-` 的名字按第一个 `-` 切开：左边是框的类别，右边是这个框必须带有的 tag。`head-face_frontal` 只导出类别为 `head` 且 tag 含 `face_frontal` 的框；`head-age_0` 同样要求 tag `age_0`。没有该 tag 的框不导出，计入 `omitted_boxes`。一个框带有多个被点名的 tag 时不导出，只在摘要里计入 `multi_tag_boxes`。没有 `-` 的名字仍按类别名匹配。`head` 和 `head-age_0` 不能出现在同一次导出里。
 
