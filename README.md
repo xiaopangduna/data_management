@@ -20,7 +20,14 @@ uv run fiftyone app launch <dataset>
 
 - **图片门禁**：用 [check_image_dupes.py](scripts/check_image_dupes.py) 检查候选图片中的损坏、异常和重复文件。正式运行后，将输出中的 `new/` 交给导入脚本。
 - **导入图片**：用 [import_images.py](scripts/import_images.py) 建立 FiftyOne 样本、记录哈希和图片元数据，并按来源或 split 打 sample tags。
-- **入库前校正方向**：图片像素必须已处于正确方向，EXIF Orientation 须缺失或为 `1`。需要旋转或镜像时，先应用到像素并移除 Orientation 标签，同时使 YOLO 框坐标与处理后的图片一致。
+
+#### 入库图片规范
+
+- **文件完整**：图片必须能正常解码，宽、高均大于 0，并且只有一帧。损坏、截断、动画和多页图片需先处理。
+- **格式一致**：文件扩展名须与实际编码格式一致。图片门禁默认扫描 `.bmp`、`.gif`、`.jpeg`、`.jpg`、`.png`、`.tif`、`.tiff`、`.webp`。
+- **方向正确**：图片像素本身须朝向正确，EXIF Orientation 须缺失或为 `1`。如需旋转或镜像，先把变换应用到像素并移除 Orientation 标签；已有检测框或关键点坐标也须对应处理后的图片。
+- **入库前筛重**：新图片先过图片门禁，从输出的 `new/` 导入。需要和已入库图片一起查重时，给门禁指定 `--dataset`。
+- 入库后保持图片路径稳定，移动或重命名后须同步更新 `filepath`。
 
 ### 2. 补充标注和复核重复样本
 
