@@ -1,18 +1,17 @@
-"""Classify folder images before import: validate, batch dedupe, optional dataset match.
+"""导入前检查目录中的图片，识别无效文件、批内重复和库内重复。
 
-Without ``--dataset``, only checks the folder itself (corrupt + batch sha256
-duplicates). ``--hamming-max N`` also drops a later image when its pHash is
-within Hamming distance ``N`` of an already kept image (``batch_near``).
-With ``--dataset``, also matches FiftyOne by ``sha256`` / ``phash``;
-``--hamming-max`` widens that pHash match from an exact hash to distance <= N.
-Files whose suffix is not a supported image type are counted as ``non_image``
-and copied into ``--out-dir/non_image``. Decoded images with EXIF rotation,
-suffix/format mismatch, animation, or empty size are ``abnormal``. Writes a
-CSV under ``tmp/``. Copies ``new``, ``corrupt``, ``abnormal``, and
-``non_image`` into ``--out-dir``; corrupt files are also copied into
-``abnormal/``. ``--save-dupes`` also copies ``exact_dup``, ``near_dup``,
-``batch_dup``, and ``batch_near``. Outputs use ``{sha256}{ext}`` flat names by
-default. Does not modify the dataset.
+省略 `--dataset` 时只检查目录中的损坏图片以及 `sha256` 相同的图片。
+设置 `--hamming-max N` 后，后遇到的图片与已保留图片的 pHash 汉明距离
+不超过 N 时记为 `batch_near`。指定 `--dataset` 时还按 `sha256` 和
+`phash` 匹配 FiftyOne 库；`--hamming-max` 将库内 pHash 匹配从完全
+相同放宽到距离不超过 N。
+不支持的扩展名记为 `non_image`，复制到 `--out-dir/non_image`。
+可解码但有 EXIF 旋转、扩展名与格式不符、为动画或尺寸为空的图片记为
+`abnormal`。报告写入 `tmp/`。正式运行会将 `new`、`corrupt`、
+`abnormal` 和 `non_image` 复制到 `--out-dir`，损坏图片也会复制到
+`abnormal/`。加 `--save-dupes` 时还会复制 `exact_dup`、`near_dup`、
+`batch_dup` 和 `batch_near`。默认不保留目录层级，文件名为
+`{sha256}{ext}`。脚本不修改数据集。
 
 默认递归，可用 --no-recursive 或 --suffixes 缩小扫描范围。
 --no-rename-by-hash 保留原文件名。将输出的 new/ 交给 import_images.py。

@@ -1,9 +1,8 @@
-"""Import images from one directory into FiftyOne.
+"""从指定目录导入图片到 FiftyOne。
 
-Creates a persistent dataset if needed and appends images whose resolved
-filepath is not already present. New samples store sha256, phash, and
-image metadata. Does not read labels. Existing samples are skipped entirely.
-Only the given directory is scanned unless --recursive is set.
+需要时创建持久化数据集，追加解析后的 `filepath` 尚未入库的图片。
+新样本保存 `sha256`、`phash` 和图片元数据。已有样本直接跳过。
+脚本只导入图片。默认只扫描当前目录，指定 `--recursive` 时扫描子目录。
 
 入库前先校正图片像素方向，并移除 Orientation 标签或使其为 1。
 其它 Orientation 值的新图会跳过，问题 CSV 记为 exif_orientation；预览

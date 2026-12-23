@@ -1,18 +1,15 @@
-"""Write YOLO txt boxes onto samples already in a FiftyOne dataset.
+"""将 YOLO txt 中的检测框写入 FiftyOne 里已有的样本。
 
-Pairs ``--images-dir`` with ``--label-dir`` by filename stem. Those files are
-only used to pair a txt with an image and to hash that image. Samples are
-matched by SHA-256, then by a unique pHash. For labels in ``--classes``, a
-txt box pairs with a stored detection of the same label when IoU is at least
-0.5, or when at least 90% of the smaller box lies inside the larger one. The
-txt position keeps that detection's tags and attributes. Several txt boxes
-may inherit one stored box. An unpaired txt box is created. An unpaired
-stored detection of those classes is removed. Other labels stay. An empty
-txt clears those classes.
-The value ``coco`` uses the 80 COCO names in class-id order. Does not create
-samples or change filepaths, sha256, or phash.
+按文件名主干配对 `--images-dir` 中的图片与 `--label-dir` 中的 txt，
+再按 SHA-256 匹配样本，未命中时按唯一的 pHash 匹配。
+对于 `--classes` 中的类别，同类别的新旧框在 IoU 至少为 0.5，或
+较小框至少 90% 的面积位于较大框内时配对。配对后使用 txt 中的位置，
+保留原框的标签和属性。多个 txt 框可以继承同一个原框。未配对的 txt
+框会新建，指定类别中未配对的原框会移除，其他类别保留。
+`coco` 按类别 ID 顺序使用 COCO 的 80 个类别。脚本不创建样本，
+保留原有 `filepath`、`sha256` 和 `phash`。
 
-空 txt 清掉对应类别；缺少 txt 的样本保持原样。多个 split 各跑一次。
+空 txt 清掉对应类别；缺少 txt 的样本保持原样。多个数据划分 各跑一次。
 
 示例（在 data_management 目录运行）::
 

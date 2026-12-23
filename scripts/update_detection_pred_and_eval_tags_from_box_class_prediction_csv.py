@@ -1,23 +1,19 @@
-"""Write one exclusive class prediction onto FiftyOne detection tags.
+"""将互斥的单类别预测写入 FiftyOne 检测框标签。
 
-``--classes head-sex_0,head-sex_2`` manages ``pred_sex_0`` and ``pred_sex_2``.
-The text after the first ``-`` is the tag stem. A name without ``-`` uses the
-whole name. ``detection.label`` is not changed. ``pred_class_name`` selects the
-one tag to write. ``pred_class_id`` must be that name's index in ``--classes``.
-An empty ``class_name`` writes the prediction and skips comparison. A different
-``class_name`` from the selected list sets ``eval_err_class``. Any other
-ground-truth cell leaves the box unchanged. The box, label, attribute fields,
-and every other tag stay as they are, including ``eval_err`` and ``err_attr_*``.
-Running again refreshes only the selected class ``pred_*`` tags, ``pred_skip``,
-and ``eval_err_class``.
+`--classes head-sex_0,head-sex_2` 管理 `pred_sex_0` 和 `pred_sex_2`。
+标签后缀取类别名中首个 `-` 后的部分，无 `-` 时取完整名称。
+`pred_class_name` 指定写入的预测标签，`pred_class_id` 须等于该
+类别在 `--classes` 中的索引。`class_name` 为空时写入预测但跳过
+比较；真值在指定类别中但与预测不同时打 `eval_err_class`；其他真值
+使该框保持原样。框的位置、`detection.label`、属性字段及其他标签
+均保留，包括 `eval_err` 和 `err_attr_*`。重复运行只刷新选定类别
+的 `pred_*`、`pred_skip` 和 `eval_err_class`。
 
-Rows are matched on ``sample_id`` and ``detection_id``. A box whose
-``cx,cy,w,h`` no longer matches is left unchanged and reported. A row with no
-prediction clears the selected class tags and ``eval_err_class``, then sets
-``pred_skip``. A scored row clears ``pred_skip``. ``--sample-tag`` appends that
-tag to every sample listed in the CSV and present in the dataset, including
-samples whose detection tags do not change. A sample that already has the tag
-is not tagged twice. A dry run does not write it.
+按 `sample_id` 和 `detection_id` 匹配行。`cx,cy,w,h` 不一致的
+框保持原样并记入报告。无预测的行清除指定类别的预测标签和
+`eval_err_class`，并添加 `pred_skip`；有预测的行清除 `pred_skip`。
+`--sample-tag` 给 CSV 中已入库的样本追加标签，包括检测框标签
+未变化的样本。已有标签不会重复添加，预览时不会写入标签。
 
 输入为框级分类导出的扩展预测 CSV，每次处理一张表。--classes 顺序须与
 导出一致。匹配失败和几何不一致的行会报告到 tmp/，对应框保持原样。

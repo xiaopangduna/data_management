@@ -1,19 +1,18 @@
-"""Tag exact and near duplicates on an existing FiftyOne dataset.
+"""在已有的 FiftyOne 数据集中标记完全重复和近似重复样本。
 
-Exact matches share ``sha256``. Every member gets ``dup_repeat``; one sample
-gets ``dup_repeat_keep`` and the rest ``dup_repeat_drop``. Exact keepers
-prefer samples with detections (and an on-disk image). Near matches share
-a 64-bit pHash within ``--hamming-max`` (default 0 = identical pHash): every
-member gets ``dup_near``, one ``dup_near_keep``, the rest ``dup_near_drop``.
-Near keepers prefer samples with an on-disk image and non-empty detections.
-Samples tagged ``dup_repeat_drop`` are left out of near clustering. Both kinds
-write ``dup_group`` / ``dup_of`` (``exact:<sha256>`` or ``near:<phash>``).
-Default is tags only. ``--apply-deletes`` removes drop-tagged samples from the
-dataset (not disk files). Every run writes CSVs under ``tmp/`` (including
-``--dry-run``). Does not create datasets.
+完全重复组共享 `sha256`。组内都标记 `dup_repeat`，保留一个样本并标记
+`dup_repeat_keep`，其余标记 `dup_repeat_drop`，优先保留有检测框且
+磁盘上有原图的样本。近似重复使用 64 位 pHash 和 `--hamming-max`，
+默认 0 表示 pHash 完全相同。组内都标记 `dup_near`，一个标记
+`dup_near_keep`，其余标记 `dup_near_drop`，优先保留有原图和检测框
+的样本。带 `dup_repeat_drop` 的样本不参与近似重复分组。
+两类都写入 `dup_group` 和 `dup_of`，标识格式为 `exact:<sha256>`
+或 `near:<phash>`。默认只打标。`--apply-deletes` 从数据集移除
+标为丢弃的样本，保留磁盘文件。每次运行都在 `tmp/` 写出 CSV，
+包括 `--dry-run`。脚本不新建数据集。
 
-先预览，再运行脚本打标，在 App 中按 dup_group 分组复核 drop 样本。
-关键点训练导出默认排除 drop 样本，YOLO 导出按 sample tags 选图。
+先预览，再运行脚本打标，在 App 中按 dup_group 分组复核 标为丢弃的样本。
+关键点训练导出默认排除 标为丢弃的样本，YOLO 导出按 样本标签 选图。
 
 示例（在 data_management 目录运行）::
 

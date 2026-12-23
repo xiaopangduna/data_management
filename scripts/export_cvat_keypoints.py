@@ -1,11 +1,10 @@
-"""Upload 42-point or 68-point faces and their boxes to CVAT.
+"""将 42 点或 68 点人脸关键点及对应检测框上传到 CVAT。
 
-Selects samples by sample tags. Each face is a CVAT skeleton plus a rectangle
-in the same group. The skeleton keeps the FiftyOne label, which must start with
-``kpt``. The rectangle is named ``<label>_box`` and is written back under the
-original label. A sample whose boxes and keypoints of that label do not pair
-stops the run. After a successful upload, each selected sample is tagged
-``cvat_<anno-key>``.
+按样本标签选图。每张脸在同一组内包含一个 CVAT 骨架和一个矩形。
+骨架沿用 FiftyOne 类别名，名称须以 `kpt` 开头；矩形用
+`<label>_box` 命名，写回时恢复原类别名。若任何样本的同类别框与
+关键点无法配对，运行终止。上传成功后，入选样本会添加
+`cvat_<anno-key>` 标签。
 
 42 点使用 keypoints、configs/face_keypoint_42.json 和独立项目；68 点
 使用 keypoints_68、configs/face_keypoint_68.json 和另一项目。

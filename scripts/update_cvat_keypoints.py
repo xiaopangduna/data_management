@@ -1,16 +1,14 @@
-"""Write 42-point or 68-point CVAT face edits back into FiftyOne.
+"""将 CVAT 修订后的 42 点或 68 点人脸标注写回 FiftyOne。
 
-Replaces one ``kpt`` label in the keypoints field and its box in the detection
-field recorded at upload. The CVAT rectangle ``<label>_box`` is stored under
-the original label. Other labels in both fields stay. A point CVAT marks
-outside comes back as NaN with visibility 0. An occluded point keeps its
-coordinates and visibility 1. A visible point is visibility 2. A skeleton or
-box saved as a track is expanded from the keyframe on that frame and paired by
-group with shapes. A track that is outside on the frame removes that pair, as
-does deleting the box or the whole skeleton. Samples whose box or points moved gain
-``--sample-tags`` and ``changed``. The ``cvat_<anno-key>`` tag from the upload
-is left in place. ``--dry-run`` downloads the task and prints how many samples
-changed, without writing the dataset.
+按上传记录替换关键点字段中的一个 `kpt` 类别及检测字段中的对应框。
+CVAT 矩形 `<label>_box` 以原类别名保存，保留两个字段中的其他类别。
+CVAT 中标记为 `outside` 的点写成 `NaN`，可见性为 0；遮挡点保留
+坐标，可见性为 1；可见点的可见性为 2。以轨迹保存的骨架或框按对应
+帧的关键帧展开，再按组与形状配对。轨迹在该帧标为 `outside`，或
+删除框、删除整副骨架时，这对标注会一并移除。框或关键点位置变化时，
+样本添加 `--sample-tags` 指定的标签和 `changed`，保留上传时的
+`cvat_<anno-key>`。`--dry-run` 下载任务并统计有变化的样本，
+不写入数据集。
 
 写回时沿用导出记录中的字段、项目和骨架配置。
 

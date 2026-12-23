@@ -1,14 +1,14 @@
-"""Export YOLO images, labels, and CSVs per tag, plus a combined CSV.
+"""按样本标签导出 YOLO 图片、标注和 CSV，并生成合并后的 CSV。
 
 --sample-tags 中每个标签分别导出 images/<tag>/、labels/<tag>/ 和
 <tag>.csv，并按标签顺序拼成 merged_<tags>.csv。CSV 含相对路径
 path_img、path_label_detect_yolo 以及 sample_id。默认软链接原图；
-无框图保留空 txt。各 split 共用类别顺序，样本可出现在多个 split。
---classes 接受普通类别和 类别-tag，例如 head-age_0。缺少目标 tag
-或同时命中多个目标 tag 的框会省略；同一类别不能混用普通和带 tag 的写法。
+无框图保留空 txt。各数据划分 共用类别顺序，样本可出现在多个数据划分。
+--classes 接受普通类别和 类别-标签，例如 head-age_0。缺少目标标签
+或同时命中多个目标标签 的框会省略；同一类别不能混用普通和带标签的写法。
 输出图片及标签目录须为空或不存在，CSV 须不存在。已有 dataset.yaml
 的其他导出项会保留。图片和标签共用名称主体，由实际类别前缀及批内序号
-组成，无框图用 negative。默认仅按 sample tags 选图，不自动排除去重标签。
+组成，无框图用 negative。默认仅按 样本标签 选图，不自动排除去重标签。
 
 示例（在 data_management 目录运行）::
 

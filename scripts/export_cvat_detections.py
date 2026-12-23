@@ -1,13 +1,12 @@
-"""Export existing detections to CVAT so people can correct them.
+"""将已有检测框上传到 CVAT 供人工修订。
 
-Selects samples by sample tags, uploads the current ``--label-field`` boxes for
-``--labels``, and records the run under ``--anno-key``. Other labels stay in
-FiftyOne and are not sent. Labels starting with ``kpt`` are refused; those boxes
-belong to the keypoint export. After a successful upload, each selected sample
-is tagged ``cvat_<anno-key>``.
+按样本标签选图，上传 `--label-field` 中属于 `--labels` 的框，
+用 `--anno-key` 记录标注批次。其他类别留在 FiftyOne。以 `kpt`
+开头的类别须用关键点导出脚本。上传成功后，入选样本会添加
+`cvat_<anno-key>` 标签。
 
-Images are split across CVAT tasks so each upload stays under the server body
-limit. Those tasks share one project and one ``--anno-key``.
+图片会分批建立 CVAT 任务，以满足服务器的请求体大小限制。各任务
+共用一个项目和同一个 `--anno-key`。
 
 --anno-key 必须唯一，写回时沿用。批次按 800 MB、512 张上限拆分，首个
 任务沿用 --anno-key，后续追加 _1、_2。--project-name 默认用数据集名，

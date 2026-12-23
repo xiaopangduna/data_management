@@ -1,14 +1,13 @@
-"""Update FiftyOne detections from a CVAT annotation run, replacing only the requested labels.
+"""将 CVAT 标注结果写回 FiftyOne，只替换指定类别的检测框。
 
-Boxes whose labels are outside ``--labels`` are restored from the dataset
-snapshot taken before the download. Labels starting with ``kpt`` are refused.
-Samples whose requested boxes or CVAT attribute values changed gain
-``--sample-tags`` and ``changed``. The ``cvat_<anno-key>`` tag from export is
-left in place.
+`--labels` 以外的框从下载前的数据库快照恢复。以 `kpt` 开头的类别
+须用关键点写回脚本。指定框或 CVAT 属性有变化的样本添加
+`--sample-tags` 指定的标签和 `changed`，保留导出时打上的
+`cvat_<anno-key>`。
 
 同类框按位置配对。有图像尺寸时，各边移动不超过 5 像素视为未改，
 框数量变化仍计为更改。不传 --attributes 时，配对框保留原字段及
-label tags。原有 age_* tag 可在写回后用 update_tags_from_attributes.py 同步。
+检测框标签。原有 age_* 标签 可在写回后用 update_tags_from_attributes.py 同步。
 
 示例（在 data_management 目录运行）::
 

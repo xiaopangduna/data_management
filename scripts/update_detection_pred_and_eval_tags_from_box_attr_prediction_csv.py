@@ -1,23 +1,19 @@
-"""Write selected prediction tags from an expanded box CSV onto FiftyOne.
+"""将扩展 CSV 中选定属性的预测标签写回 FiftyOne 检测框。
 
-``--attrs age_2,age_3`` reads ``pred_attr_age_2`` and ``threshold_attr_age_2``.
-``attr_age_2`` is read when that column is present. A probability at or above
-that row's threshold becomes the tag ``pred_age_2``. An empty threshold uses
-0.5. An empty or missing ground-truth cell writes the prediction tag and skips
-comparison. A name ending in ``_<digits>`` belongs to the family before that
-suffix, so ``age_2`` and ``age_3`` are family ``age``. When any selected
-attribute in a family has a 0/1 label and the prediction disagrees, the box
-gets ``err_attr_<family>``, for example ``err_attr_age``. Any other
-ground-truth cell leaves the box unchanged. The box, label, attribute fields,
-and every other tag stay as they are, including an existing ``eval_err`` and
-``err_attr_*`` tags for families not listed in ``--attrs``. Running again
-refreshes only the selected ``pred_*`` tags and the ``err_attr_*`` tags of
-those families.
+`--attrs age_2,age_3` 会读取对应预测列和阈值列，例如
+`pred_attr_age_2` 和 `threshold_attr_age_2`，并在有 `attr_age_2` 列时
+读取真值。概率达到或超过该行阈值时打 `pred_age_2`，阈值为空时用 0.5。
+真值为空或缺失时写入预测标签并跳过比较。以 `_<digits>` 结尾的
+属性归到去掉该后缀后的属性组，例如 `age_2` 和 `age_3` 都属于 `age`。
+组内任一指定属性的 0/1 真值与预测不一致时，框添加
+`err_attr_<family>`，例如 `err_attr_age`。遇到其他真值时保留原框。
+重复运行只刷新选定的 `pred_*` 和对应组的 `err_attr_*`。框的位置、
+类别、属性字段及其他标签均保留，包括 `eval_err` 和未选组的
+`err_attr_*`。
 
-Rows are matched on ``sample_id`` and ``detection_id``. A box whose
-``cx,cy,w,h`` no longer matches is left unchanged and reported. A row with no
-probabilities clears the selected prediction tags and those families'
-``err_attr_*`` tags for that box.
+按 `sample_id` 和 `detection_id` 匹配行。`cx,cy,w,h` 不一致的框
+保持原样并记入报告。某行没有预测概率时，清除对应框上本次选定的
+预测标签和这些属性组的 `err_attr_*`。
 
 输入为模型生成的属性预测 CSV，每次处理一张表。建议先预览::
 

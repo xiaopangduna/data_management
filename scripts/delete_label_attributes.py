@@ -1,10 +1,9 @@
-"""Delete detection attribute fields from a FiftyOne dataset.
+"""删除 FiftyOne 数据集中的检测框属性字段。
 
-``--fields eyeglasses,male,young`` drops those paths under
-``--label-field.detections``. Declared schema fields are removed from every
-box. Names only stored as dynamic attributes are cleared by scanning. With
-``--classes head``, only those labels lose the values; the schema stays so
-other classes keep the fields. Existing label tags are not changed.
+`--fields eyeglasses,male,young` 删除 `--label-field.detections`
+下对应的属性路径。已在字段结构中声明的属性从所有框中删除，仅以
+动态属性保存的值通过扫描清理。指定 `--classes head` 时只清除该类别
+框上的属性值，保留字段结构和其他类别的值。现有检测框标签保持原样。
 
 先用 --dry-run 核对范围。全库删除后可重启 FiftyOne App 以刷新字段列表。
 

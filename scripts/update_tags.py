@@ -1,6 +1,6 @@
-"""Append sample tags by unique SHA-256, then unique perceptual hash.
+"""按唯一的 SHA-256 匹配样本并追加样本标签，未命中时再按唯一的感知哈希匹配。
 
-只追加 sample tags，跳过无法唯一匹配的图片，不创建样本。
+只追加 样本标签，跳过无法唯一匹配的图片，不创建样本。
 --recursive 扫描子目录。未匹配、读取失败和歧义等记录到
 tmp/update_tags_<数据集>.csv，预览也会覆盖该报告。
 

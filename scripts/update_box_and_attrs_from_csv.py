@@ -1,12 +1,10 @@
-"""Write CSV boxes and integer attributes onto existing FiftyOne samples.
+"""将 CSV 中的检测框和整数属性写入已有的 FiftyOne 样本。
 
-Resolves ``path_img`` relative to the CSV directory. Matches the file by
-SHA-256, then by unique pHash. Detection labels come from ``class_name``.
-``--label`` overrides that name when set. ``class_id`` is checked, not stored.
-Columns ``attr_*`` become detection integer fields after stripping the prefix,
-lowercasing, replacing ``-`` with ``_``, and prefixing ``n_`` when the name
-starts with a digit. ``--attrs`` limits which of those fields are written.
-``--attrs no_attr`` writes boxes only.
+`path_img` 相对 CSV 所在目录解析。先按 SHA-256 匹配，未命中时按唯一
+pHash 匹配。框类别取自 `class_name`，指定 `--label` 时使用指定值。
+`class_id` 仅用于校验。各 `attr_*` 列转为框上的整数字段：移除前缀，
+转换为小写，将 `-` 替换为 `_`，数字开头的名称加上 `n_` 前缀。
+`--attrs` 限定写入的属性字段，`--attrs no_attr` 只写检测框。
 
 图片应先由 import_images.py 入库。class_id 须为非负整数，同一 class_name
 只能对应一个 ID。attr_* 的值可以是任意整数。

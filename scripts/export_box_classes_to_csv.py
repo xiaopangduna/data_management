@@ -1,18 +1,16 @@
-"""Export FiftyOne boxes to a classification CSV.
+"""将 FiftyOne 检测框导出为分类 CSV。
 
-One row per detection that matches ``--classes``. ``class_id`` is that name's
-index in ``--classes``, starting at 0. ``class_name`` is the name itself, for
-example ``head-eye_open_0``. A name containing ``-`` is label-tag: the text
-before the first ``-`` is ``detection.label``, and the rest must appear in that
-box's tags. A box without a requested tag is omitted. A box with several
-requested tags is omitted and counted as ``multi_tag_boxes``. Plain names match
-``detection.label``. A plain name that is also a tagged label is rejected.
-Sample tags match as a union: a sample is kept when it has any requested tag.
-Each row keeps ``sample_id`` and ``detection_id`` so a later prediction table
-can match the same box. A kept box with no id is an error. ``path_img`` is
-relative to the CSV directory and points at the original image. The dataset is
-not modified. One command writes ``<name>.csv`` and ``<name>.json``. The name
-is the ``--sample-tags`` values joined by ``_`` in the order given.
+每个匹配 `--classes` 的框写一行。`class_id` 是类别名称在
+`--classes` 中从 0 开始的位置，`class_name` 保留完整名称，
+例如 `head-eye_open_0`。含 `-` 时，首个 `-` 前匹配
+`detection.label`，后半部分匹配框上的标签。缺少指定标签的框跳过，
+同时命中多个指定标签的框也跳过，并计入 `multi_tag_boxes`。
+不含 `-` 的名称直接匹配 `detection.label`。同一个框类别不能同时
+以普通名称和带标签名称指定。样本命中任意一个指定样本标签即可入选。
+`sample_id` 和 `detection_id` 用于把预测结果匹配回原框。
+`path_img` 相对 CSV 所在目录，指向原图。每次生成 `<name>.csv`
+和 `<name>.json`，其中 `<name>` 是 `--sample-tags` 按指定顺序
+用 `_` 连接后的名称。脚本不修改数据集。
 
 供 ImageClassifierFromDetectBox 训练或评估使用。CSV 列依次为
 sample_id,detection_id,path_img,class_name,class_id,cx,cy,w,h,img_w,img_h。
@@ -22,7 +20,7 @@ sample_id,detection_id,path_img,class_name,class_id,cx,cy,w,h,img_w,img_h。
 update_detection_pred_and_eval_tags_from_box_class_prediction_csv.py，
 保持 --classes 的顺序一致。
 
-Example::
+示例（在 data_management 目录运行）::
 
     uv run python scripts/export_box_classes_to_csv.py \\
         --dataset BBM08S_head \\

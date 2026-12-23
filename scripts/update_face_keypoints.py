@@ -1,19 +1,17 @@
-"""Attach COCO face keypoints onto samples already in a FiftyOne dataset.
+"""将 COCO 人脸关键点写入 FiftyOne 里已有的样本。
 
-Matches each image's SHA-256 to the sample ``sha256`` field. Images that
-miss fall back to an exact ``phash`` match. File names are not used.
-``--image-dir`` only locates the files named in the JSON. The run does not
-change ``filepath`` and does not create samples. The dataset must already
-have ``sha256`` from ``import_images.py``. A valid ``face_box`` is
-appended to the detections field as ``--label`` (default ``kpt_face``). When
-``face_box`` is absent, the COCO ``bbox`` — the visible-point extent — is
-stored under the same label. A 42-point file is written to ``keypoints``.
-A 68-point file is written to ``keypoints_68``. Both use the box label
-``kpt_face``. When the other point field already has that face, the existing
-box is left in place. The 68-to-42 mapping stays in the training code. Other
-detection labels are kept. A rerun replaces only this label.
+先按图片的 SHA-256 匹配样本的 `sha256`，未命中时再按完全相同的
+`phash` 匹配。文件名不参与匹配，`--image-dir` 仅用于定位 JSON
+中的文件。脚本保留 `filepath`，不创建样本。数据集须已有
+`import_images.py` 写入的 `sha256`。
+有效的 `face_box` 按 `--label` 指定的类别追加到检测字段，默认
+`kpt_face`。缺少 `face_box` 时使用 COCO 的 `bbox`（可见点的
+外接范围）。42 点写入 `keypoints`，68 点写入 `keypoints_68`，
+两者共用 `kpt_face` 框。如果另一套关键点已包含同一张脸，就保留
+现有框。68 点到 42 点的映射由训练代码处理。重跑仅替换指定类别，
+其他检测框类别保持原样。
 
-按 split 分别运行。68 点使用点名数已校正为 68 的 JSON，原始 69 点名
+按数据划分 分别运行。68 点使用点名数已校正为 68 的 JSON，原始 69 点名
 文件不能直接导入。哈希歧义的样本会跳过。问题记录到
 tmp/update_face_keypoints_<数据集>.csv。
 

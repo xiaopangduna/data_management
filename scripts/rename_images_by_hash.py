@@ -1,4 +1,4 @@
-"""Rename images in a directory using their SHA-256 content hash.
+"""按图片内容的 SHA-256 哈希重命名目录中的图片。
 
 默认只处理当前层，--recursive 扫描子目录。扩展名转为小写，内容和扩展名
 相同的文件用 -2、-3 等后缀保留。应在入库前运行，因为此操作不更新标注

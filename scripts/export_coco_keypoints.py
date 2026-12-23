@@ -1,14 +1,13 @@
-"""Export paired face keypoints as a COCO JSON for CocoWholeBodyFaceDataset.
+"""导出供 CocoWholeBodyFaceDataset 使用的 COCO 人脸关键点 JSON。
 
-One run writes one split. Images go in ``<out-dir>/images`` and the annotation
-file is ``<out-dir>/instance_<split>.json``. ``--keypoints-field`` is ``keypoints``
-(42 points) or ``keypoints_68`` (68 points). Point order and edges come from
-that field's skeleton. ``bbox`` and ``face_box`` are both the paired box in
-absolute xywh pixels. Visibility is written as stored: 0 unlabeled, 1 occluded,
-2 visible. An unlabeled point is written as ``0 0 0``. Samples with no pair,
-a broken pair, or no image size are skipped and listed in
-``tmp/export_coco_keypoints_<dataset>.csv``. Duplicate image file names stop
-the run. Images with no face are not exported.
+每次导出一个数据划分。图片写入 `<out-dir>/images`，标注写入
+`<out-dir>/instance_<split>.json`。`--keypoints-field` 可选
+`keypoints`（42 点）或 `keypoints_68`（68 点），点的顺序与连线来自
+对应字段的骨架。`bbox` 和 `face_box` 都记录配对框的绝对像素
+`xywh`。可见性沿用已有值：0 未标注、1 遮挡、2 可见，未标注点
+写成 `0 0 0`。缺少配对、配对无效或缺少图片尺寸的样本跳过并记录到
+`tmp/export_coco_keypoints_<dataset>.csv`。图片文件名重复时终止运行。
+没有人脸的图片不导出。
 
 分别为 train、val、test 调整 --split、--sample-tags 和输出目录。
 68 点改用 --keypoints-field keypoints_68，并独立输出。
