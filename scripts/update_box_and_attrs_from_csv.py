@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from data_management.media_hash import compute_phash_hex
+from data_management.utils.phash import normalize_hash
 
 logger = logging.getLogger(__name__)
 
@@ -385,13 +386,6 @@ def parse_csv(
                 )
             )
     return rows, mapping, issues
-
-
-def normalize_hash(value: object) -> str:
-    """Lowercase hex digest, or empty when missing."""
-    if value is None:
-        return ""
-    return str(value).strip().lower()
 
 
 def file_sha256(path: Path) -> str:

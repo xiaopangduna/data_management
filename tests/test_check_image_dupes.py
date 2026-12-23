@@ -56,16 +56,15 @@ def test_cli_defaults():
     assert args.dataset == "demo"
     assert args.images_dir == Path("/images")
     assert args.out_dir == Path("/out")
-    assert args.rename_by_hash is True
+    assert args.rename_by_hash is False
     assert args.save_dupes is False
-    assert args.suffixes == check.IMAGE_SUFFIXES
     assert args.recursive is True
-    assert args.hamming_max is None
+    assert args.hamming_max == 0
     assert args.workers == check.DEFAULT_WORKERS
     assert not args.dry_run
     folder_only = check.parse_args(["--images-dir", "/images", "--out-dir", "/out"])
     assert folder_only.dataset is None
-    assert folder_only.hamming_max is None
+    assert folder_only.hamming_max == 0
     base = ["--dataset", "demo", "--images-dir", "/images", "--out-dir", "/out"]
     assert check.parse_args(base + ["--save-dupes"]).save_dupes is True
     assert check.parse_args(base + ["--no-save-dupes"]).save_dupes is False
@@ -86,33 +85,25 @@ def test_cli_defaults():
         check.parse_args(base + ["--hashes", "sha256"])
 
 
-def test_suffixes_subset_and_reject_unknown():
-    args = check.parse_args(
-        [
-            "--dataset",
-            "demo",
-            "--images-dir",
-            "/images",
-            "--out-dir",
-            "/out",
-            "--suffixes",
-            ".jpg,.PNG",
-        ]
-    )
-    assert args.suffixes == frozenset({".jpg", ".png"})
+def test_suffixes_option_removed():
     with pytest.raises(SystemExit):
-        check.parse_args(
-            [
-                "--dataset",
-                "demo",
-                "--images-dir",
-                "/images",
-                "--out-dir",
-                "/out",
-                "--suffixes",
-                ".txt",
-            ]
-        )
+        check.parse_args(["--images-dir", "/images", "--out-dir", "/out", "--suffixes", ".jpg"])
+
+
+def test_original_names_resolve_collisions(tmp_path):
+    out_dir = tmp_path / "out"
+    dest = out_dir / "new" / "Photo.JPG"
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(b"existing")
+    sources = [tmp_path / part / dest.name for part in ("a", "b")]
+    rows = [
+        check.empty_row(source, status="new", out_filepath=str(dest))
+        for source in sources
+    ]
+    copies, rows, skipped, _ = check.plan_materialize(rows, resolve_collisions=True)
+    assert skipped == 0
+    assert copies == list(zip(sources, [dest.with_name("Photo-2.JPG"), dest.with_name("Photo-3.JPG")]))
+    assert [row["out_filepath"] for row in rows] == [str(path) for _, path in copies]
 
 
 def test_build_indexes_and_classify(tmp_path):
@@ -384,9 +375,9 @@ def test_run_copies_and_dry_run(tmp_path, monkeypatch, capsys):
         ["--dataset", "demo", "--images-dir", str(images_dir), "--out-dir", str(out_dir)]
     )
     assert check.run(write_args, fo, named_sha, named_phash) == 0
-    new_dest = out_dir / "new" / f"{named_sha(images_dir / 'new.jpg')}.jpg"
-    exact_dest = out_dir / "exact_dup" / f"{named_sha(images_dir / 'exact.jpg')}.jpg"
-    near_dest = out_dir / "near_dup" / f"{named_sha(images_dir / 'near.jpg')}.jpg"
+    new_dest = out_dir / "new" / "new.jpg"
+    exact_dest = out_dir / "exact_dup" / "exact.jpg"
+    near_dest = out_dir / "near_dup" / "near.jpg"
     assert new_dest.is_file() and not new_dest.is_symlink()
     assert not exact_dest.exists()
     assert not near_dest.exists()
@@ -422,8 +413,8 @@ def test_list_images_respects_suffixes(tmp_path):
     save_rgb(images_dir / "a.jpg", (1, 0, 0))
     save_rgb(images_dir / "b.png", (0, 1, 0))
     (images_dir / "c.txt").write_text("x")
-    listed = check.list_images(images_dir, False, frozenset({".jpg"}))
-    assert [path.name for path in listed] == ["a.jpg"]
+    listed = check.list_images(images_dir, False)
+    assert [path.name for path in listed] == ["a.jpg", "b.png"]
     non_images = check.list_non_images(images_dir, False)
     assert [path.name for path in non_images] == ["c.txt"]
 
@@ -441,16 +432,19 @@ def test_folder_only_mode_no_dataset(tmp_path, monkeypatch, capsys):
     bad.write_bytes(good.read_bytes()[: max(40, len(good.read_bytes()) // 4)])
     (images_dir / "notes.txt").write_text("not an image")
     (images_dir / "README").write_text("also not an image")
-    rotated = save_oriented(images_dir / "rotated.jpg", (7, 8, 9), orientation=6)
+    save_oriented(images_dir / "rotated.jpg", (7, 8, 9), orientation=6)
 
     args = check.parse_args(
         ["--images-dir", str(images_dir), "--out-dir", str(out_dir)]
     )
     assert args.dataset is None
-    assert check.run(args, fo=None, compute_sha256=lambda p: sha(p.read_bytes())) == 0
+    assert check.run(
+        args, fo=None, compute_sha256=lambda p: sha(p.read_bytes()),
+        compute_phash=lambda p: sha(p.read_bytes())[:16],
+    ) == 0
     output = capsys.readouterr().out
     assert "dataset=none" in output
-    assert "hamming_max=off" in output
+    assert "hamming_max=0" in output
     assert "new=3" in output
     assert "batch_dup=1" in output
     assert "batch_near=0" in output
@@ -464,18 +458,14 @@ def test_folder_only_mode_no_dataset(tmp_path, monkeypatch, capsys):
     assert "non_image" in report_text
     assert "notes.txt" in report_text
     assert "README" in report_text
-    notes_digest = sha(b"not an image")
-    readme_digest = sha(b"also not an image")
-    assert (out_dir / "non_image" / f"{notes_digest}.txt").is_file()
-    assert (out_dir / "non_image" / readme_digest).is_file()
+    assert (out_dir / "non_image" / "notes.txt").is_file()
+    assert (out_dir / "non_image" / "README").is_file()
     assert "skipped_dup_copies=1" in output
     assert (out_dir / "new").is_dir()
     assert not (out_dir / "batch_dup").exists()
     assert (out_dir / "corrupt").is_dir()
-    rotated_digest = sha(rotated.read_bytes())
-    bad_digest = sha(bad.read_bytes())
-    assert (out_dir / "abnormal" / f"{rotated_digest}.jpg").is_file()
-    assert (out_dir / "abnormal" / f"{bad_digest}.jpg").is_file()
+    assert (out_dir / "abnormal" / "rotated.jpg").is_file()
+    assert (out_dir / "abnormal" / "bad.jpg").is_file()
 
     save_dir = tmp_path / "out_dupes"
     save_args = check.parse_args(

@@ -36,6 +36,7 @@ from pathlib import Path
 import fiftyone as fo
 
 from data_management.media_hash import compute_phash_hex, compute_sha256_hex
+from data_management.utils.phash import normalize_hash
 from data_management.yolo_import import (
     COCO_80_CLASSES,
     REPORT_SUBDIR,
@@ -223,13 +224,6 @@ def _ignored_subdir(issues: list[dict[str, str]], directory: Path, subdirs: int)
                 detail=f"{subdirs} subdirectory(ies) ignored",
             )
         )
-
-
-def normalize_hash(value: object) -> str:
-    """Lowercase hex digest, or empty when missing."""
-    if value is None:
-        return ""
-    return str(value).strip().lower()
 
 
 def index_hashes(

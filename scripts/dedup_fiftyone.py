@@ -33,6 +33,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from data_management.utils.phash import PHASH_BITS, phash_bit_blocks
+
 warnings.filterwarnings(
     "ignore",
     category=SyntaxWarning,
@@ -68,7 +70,6 @@ DUP_ALL_TAG_SET = frozenset(DUP_ALL_TAGS)
 KEEP_TAG_SET = frozenset({DUP_REPEAT_KEEP_TAG, DUP_NEAR_KEEP_TAG})
 DROP_TAG_SET = frozenset({DUP_REPEAT_DROP_TAG, DUP_NEAR_DROP_TAG})
 DEFAULT_HAMMING_MAX = 0
-PHASH_BITS = 64
 REPORT_COLUMNS = (
     "dataset_name",
     "kind",
@@ -410,25 +411,6 @@ def parse_phash_int(phash: str) -> int | None:
     if value < 0:
         return None
     return value
-
-
-def phash_bit_blocks(hamming_max: int) -> list[tuple[int, int]]:
-    """Split 64-bit hashes into ``hamming_max + 1`` blocks (pigeonhole).
-
-    Two hashes with Hamming distance <= ``hamming_max`` must share at least
-    one identical block, so only pairs in the same block need comparing.
-    """
-    block_count = hamming_max + 1
-    base, remainder = divmod(PHASH_BITS, block_count)
-    blocks: list[tuple[int, int]] = []
-    shift = 0
-    for index in range(block_count):
-        width = base + (1 if index < remainder else 0)
-        if width <= 0:
-            continue
-        blocks.append((shift, (1 << width) - 1))
-        shift += width
-    return blocks
 
 
 def cluster_phashes(phashes: list[str], hamming_max: int) -> dict[str, str]:

@@ -1,7 +1,7 @@
 """导入前检查目录中的图片，识别无效文件、批内重复和库内重复。
 
-省略 `--dataset` 时只检查目录中的损坏图片以及 `sha256` 相同的图片。
-设置 `--hamming-max N` 后，后遇到的图片与已保留图片的 pHash 汉明距离
+省略 `--dataset` 时只在目录内检查。先按 `sha256` 识别完全重复。
+应用 `--hamming-max N`（默认 0）后，后遇到的图片与已保留图片的 pHash 汉明距离
 不超过 N 时记为 `batch_near`。指定 `--dataset` 时还按 `sha256` 和
 `phash` 匹配 FiftyOne 库；`--hamming-max` 将库内 pHash 匹配从完全
 相同放宽到距离不超过 N。
@@ -10,11 +10,11 @@
 `abnormal`。报告写入 `tmp/`。正式运行会将 `new`、`corrupt`、
 `abnormal` 和 `non_image` 复制到 `--out-dir`，损坏图片也会复制到
 `abnormal/`。加 `--save-dupes` 时还会复制 `exact_dup`、`near_dup`、
-`batch_dup` 和 `batch_near`。默认不保留目录层级，文件名为
-`{sha256}{ext}`。脚本不修改数据集。
+`batch_dup` 和 `batch_near`。默认平铺并保留原文件名，同名时追加
+`-2`、`-3` 等后缀。指定 `--rename-by-hash` 可使用 `{sha256}{ext}`。
+脚本不修改数据集。
 
-默认递归，可用 --no-recursive 或 --suffixes 缩小扫描范围。
---no-rename-by-hash 保留原文件名。将输出的 new/ 交给 import_images.py。
+默认递归，可用 --no-recursive 只扫描当前目录。将 new/ 交给 import_images.py。
 报告为 tmp/check_image_dupes_<数据集>.csv 或 tmp/check_image_dupes_folder.csv。
 --hamming-max 在目录内只与此前保留的图片比较，不做连通分量合并。
 
@@ -50,7 +50,6 @@ import io
 import logging
 import os
 import re
-import shutil
 from collections import defaultdict
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -61,6 +60,8 @@ from typing import NamedTuple
 from PIL import Image
 
 from data_management.media_hash import compute_phash_hex, compute_sha256_hex, phash_hex_from_image
+from data_management.utils.files import apply_materialize, list_files, next_available_path
+from data_management.utils.phash import PHASH_BITS, PhashIndex, normalize_hash
 
 logger = logging.getLogger(__name__)
 
@@ -105,7 +106,6 @@ DUP_STATUSES = frozenset(
         STATUS_BATCH_NEAR,
     }
 )
-PHASH_BITS = 64
 DEFAULT_WORKERS = min(8, os.cpu_count() or 1)
 PROBE_CHUNK = 256
 CSV_COLUMNS = (
@@ -156,23 +156,6 @@ def nonnegative_int(value: str) -> int:
     return parsed
 
 
-def parse_suffixes(value: str) -> frozenset[str]:
-    """Parse comma-separated image suffixes; must be a subset of supported images."""
-    parts = [part.strip().lower() for part in value.split(",") if part.strip()]
-    if not parts:
-        raise argparse.ArgumentTypeError("provide at least one suffix")
-    suffixes: set[str] = set()
-    for part in parts:
-        suffix = part if part.startswith(".") else f".{part}"
-        if suffix not in IMAGE_SUFFIXES:
-            allowed = ",".join(sorted(IMAGE_SUFFIXES))
-            raise argparse.ArgumentTypeError(
-                f"unsupported suffix {suffix}; allowed: {allowed}"
-            )
-        suffixes.add(suffix)
-    return frozenset(suffixes)
-
-
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -184,12 +167,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--images-dir", required=True, type=nonempty_path)
     parser.add_argument("--out-dir", required=True, type=nonempty_path)
     parser.add_argument(
-        "--suffixes",
-        default=",".join(DEFAULT_SUFFIXES),
-        type=parse_suffixes,
-        help="Comma-separated image suffixes to scan (default: common image types).",
-    )
-    parser.add_argument(
         "--recursive",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -198,18 +175,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--rename-by-hash",
         action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Name outputs {sha256}{ext} under each status folder (default: on).",
+        default=False,
+        help="Use {sha256}{ext} instead of the original filename.",
     )
     parser.add_argument(
         "--hamming-max",
-        default=None,
+        default=0,
         type=nonnegative_int,
         help=(
             "Max pHash Hamming distance (0..64). Folder mode: a later image within "
             "this distance of an already kept image is batch_near. With --dataset, "
-            "pHash hits use this radius instead of an exact hash. Omit for exact "
-            "sha256 folder dedupe and exact dataset pHash matches."
+            "pHash hits use the same radius. Default: 0 (identical pHash only)."
         ),
     )
     parser.add_argument(
@@ -235,13 +211,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def list_files(root: Path, recursive: bool) -> list[Path]:
-    paths = root.rglob("*") if recursive else root.iterdir()
-    return sorted(path for path in paths if path.is_file())
-
-
-def list_images(root: Path, recursive: bool, suffixes: frozenset[str]) -> list[Path]:
-    return [path for path in list_files(root, recursive) if path.suffix.lower() in suffixes]
+def list_images(root: Path, recursive: bool) -> list[Path]:
+    return [path for path in list_files(root, recursive) if path.suffix.lower() in IMAGE_SUFFIXES]
 
 
 def list_non_images(root: Path, recursive: bool) -> list[Path]:
@@ -289,99 +260,6 @@ def rows_for_non_images(
             )
         )
     return rows
-
-
-def normalize_hash(value: object) -> str:
-    if value is None:
-        return ""
-    return str(value).strip().lower()
-
-
-def parse_phash_int(phash: str) -> int | None:
-    """Parse a 64-bit hex pHash. Return None when it is not a usable hash."""
-    try:
-        value = int(phash, 16)
-    except ValueError:
-        return None
-    if value < 0 or value.bit_length() > PHASH_BITS:
-        return None
-    return value
-
-
-def phash_bit_blocks(hamming_max: int) -> list[tuple[int, int]]:
-    """Split 64-bit hashes into ``hamming_max + 1`` blocks (pigeonhole).
-
-    Two hashes within this Hamming distance share at least one identical block,
-    so only hashes in the same block need comparing. Same split as
-    ``dedup_fiftyone.phash_bit_blocks``.
-    """
-    block_count = hamming_max + 1
-    base, remainder = divmod(PHASH_BITS, block_count)
-    blocks: list[tuple[int, int]] = []
-    shift = 0
-    for index in range(block_count):
-        width = base + (1 if index < remainder else 0)
-        if width <= 0:
-            continue
-        blocks.append((shift, (1 << width) - 1))
-        shift += width
-    return blocks
-
-
-class PhashIndex:
-    """Find stored pHash payloads within a Hamming radius.
-
-    Distance 0 matches the hex string. Larger distances compare 64-bit values
-    and return matches in insertion order. This index is a lookup, not a
-    connected-component clustering: a query hits only hashes already stored.
-    """
-
-    def __init__(self, hamming_max: int) -> None:
-        if hamming_max < 0 or hamming_max > PHASH_BITS:
-            raise ValueError(f"hamming_max must be 0..{PHASH_BITS}")
-        self.hamming_max = hamming_max
-        self._order = 0
-        self._exact: dict[str, list[tuple[int, object]]] = defaultdict(list)
-        self._all: list[tuple[int, object]] = []
-        self._blocks = phash_bit_blocks(hamming_max) if 0 < hamming_max < PHASH_BITS else []
-        self._buckets: list[dict[int, list[tuple[int, int, object]]]] = [
-            defaultdict(list) for _ in self._blocks
-        ]
-
-    def add(self, phash: str, payload: object) -> None:
-        order = self._order
-        self._order += 1
-        if self.hamming_max <= 0 or self.hamming_max >= PHASH_BITS:
-            self._exact[phash].append((order, payload))
-            self._all.append((order, payload))
-            return
-        value = parse_phash_int(phash)
-        if value is None:
-            return
-        item = (order, value, payload)
-        for (shift, mask), bucket in zip(self._blocks, self._buckets, strict=True):
-            bucket[(value >> shift) & mask].append(item)
-
-    def hits(self, phash: str) -> list[object]:
-        if self.hamming_max <= 0:
-            return [payload for _order, payload in self._exact.get(phash, [])]
-        if self.hamming_max >= PHASH_BITS:
-            return [payload for _order, payload in self._all]
-        value = parse_phash_int(phash)
-        if value is None:
-            return []
-        found: dict[int, object] = {}
-        for (shift, mask), bucket in zip(self._blocks, self._buckets, strict=True):
-            for order, kept_value, payload in bucket.get((value >> shift) & mask, []):
-                if order in found:
-                    continue
-                if (value ^ kept_value).bit_count() <= self.hamming_max:
-                    found[order] = payload
-        return [found[order] for order in sorted(found)]
-
-    def nearest(self, phash: str) -> object | None:
-        matched = self.hits(phash)
-        return matched[0] if matched else None
 
 
 class Probe(NamedTuple):
@@ -840,6 +718,7 @@ def plan_materialize(
     *,
     save_dupes: bool = False,
     out_dir: Path | None = None,
+    resolve_collisions: bool = False,
 ) -> tuple[list[tuple[Path, Path]], list[dict[str, str]], int, int]:
     """Mark dest collisions on rows; return copies still to write.
 
@@ -849,6 +728,7 @@ def plan_materialize(
     ``(to_write, rows, skipped_dest, skipped_dupes)``.
     """
     to_write: list[tuple[Path, Path]] = []
+    reserved: set[Path] = set()
     skipped_dest = 0
     skipped_dupes = 0
     for row in rows:
@@ -859,7 +739,11 @@ def plan_materialize(
             continue
         source = Path(row["filepath"])
         dest = Path(row["out_filepath"])
-        dest_taken = dest.exists() or dest.is_symlink()
+        original_name = dest.name
+        if resolve_collisions:
+            dest = next_available_path(dest, reserved)
+            row["out_filepath"] = str(dest)
+        dest_taken = dest in reserved or dest.exists() or dest.is_symlink()
         if dest_taken:
             detail = row["detail"]
             row["detail"] = f"{detail};dest_exists" if detail else "dest_exists"
@@ -870,25 +754,17 @@ def plan_materialize(
             skipped_dest += 1
         else:
             to_write.append((source, dest))
+            reserved.add(dest)
         if row["status"] == STATUS_CORRUPT and out_dir is not None:
-            abnormal_dest = out_dir / STATUS_ABNORMAL / dest.name
-            if abnormal_dest.exists() or abnormal_dest.is_symlink():
+            abnormal_dest = out_dir / STATUS_ABNORMAL / original_name
+            if resolve_collisions:
+                abnormal_dest = next_available_path(abnormal_dest, reserved)
+            if abnormal_dest in reserved or abnormal_dest.exists() or abnormal_dest.is_symlink():
                 skipped_dest += 1
             else:
                 to_write.append((source, abnormal_dest))
+                reserved.add(abnormal_dest)
     return to_write, rows, skipped_dest, skipped_dupes
-
-
-def apply_materialize(to_write: list[tuple[Path, Path]]) -> int:
-    """Copy sources to destinations. Returns number written."""
-    written = 0
-    for source, dest in to_write:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        if dest.exists() or dest.is_symlink():
-            continue
-        shutil.copy2(source, dest)
-        written += 1
-    return written
 
 
 def write_report(dataset_name: str, rows: list[dict[str, str]]) -> Path:
@@ -956,7 +832,7 @@ def run(args: argparse.Namespace, fo=None, compute_sha256=None, compute_phash=No
         compute_phash = lambda _path: ""
     builtin_io = sha_was_default and (not need_phash or phash_was_default)
 
-    images = list_images(images_dir, args.recursive, args.suffixes)
+    images = list_images(images_dir, args.recursive)
     non_images = list_non_images(images_dir, args.recursive)
     rows = hash_and_classify(
         images,
@@ -982,7 +858,8 @@ def run(args: argparse.Namespace, fo=None, compute_sha256=None, compute_phash=No
         )
     )
     to_write, rows, skipped_dest, skipped_dupes = plan_materialize(
-        rows, save_dupes=args.save_dupes, out_dir=out_dir
+        rows, save_dupes=args.save_dupes, out_dir=out_dir,
+        resolve_collisions=not args.rename_by_hash,
     )
     report_name = args.dataset if match_dataset else FOLDER_REPORT_NAME
     report = write_report(report_name, rows)

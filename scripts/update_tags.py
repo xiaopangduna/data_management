@@ -24,6 +24,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from data_management.media_hash import compute_phash_hex
+from data_management.utils.phash import normalize_hash
 
 logger = logging.getLogger(__name__)
 IMAGE_SUFFIXES = {".bmp", ".gif", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"}
@@ -55,12 +56,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def list_images(root: Path, recursive: bool) -> list[Path]:
     paths = root.rglob("*") if recursive else root.iterdir()
     return sorted(path for path in paths if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES)
-
-
-def normalize_hash(value: object) -> str:
-    if value is None:
-        return ""
-    return str(value).strip().lower()
 
 
 def issue(
