@@ -55,6 +55,7 @@ class WriteResult:
     missing_detection: int = 0
     missing_key: int = 0
     skipped_value: int = 0
+    skipped_class: int = 0
     empty_pred: int = 0
     written: dict[str, int] = field(default_factory=dict)
     issues: list[dict[str, str]] = field(default_factory=list)
@@ -232,6 +233,9 @@ def write_predictions(
             continue
 
         decision = decide(detection.tags, row)
+        if getattr(decision, "skipped_class", False):
+            result.skipped_class += 1
+            continue
         if decision.issue is not None:
             result.skipped_value += 1
             record_issue(result, decision.issue, row, decision.detail)
@@ -334,6 +338,7 @@ def check_accounting(result: WriteResult) -> None:
         + result.missing_detection
         + result.missing_key
         + result.skipped_value
+        + result.skipped_class
     )
     if accounted != result.csv_rows:
         raise RuntimeError(f"Row accounting failed: {accounted} != {result.csv_rows}")

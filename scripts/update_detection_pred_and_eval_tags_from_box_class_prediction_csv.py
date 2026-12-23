@@ -1,30 +1,45 @@
-"""将互斥的单类别预测写入 FiftyOne 检测框标签。
+r"""将互斥的单类别预测写入 FiftyOne 检测框标签。
 
-`--classes head-sex_0,head-sex_2` 管理 `pred_sex_0` 和 `pred_sex_2`。
-标签后缀取类别名中首个 `-` 后的部分，无 `-` 时取完整名称。
-`pred_class_name` 指定写入的预测标签，`pred_class_id` 须等于该
-类别在 `--classes` 中的索引。`class_name` 为空时写入预测但跳过
-比较；真值在指定类别中但与预测不同时打 `eval_err_class`；其他真值
-使该框保持原样。框的位置、`detection.label`、属性字段及其他标签
-均保留，包括 `eval_err` 和 `err_attr_*`。重复运行只刷新选定类别
-的 `pred_*`、`pred_skip` 和 `eval_err_class`。
+参数：
 
-按 `sample_id` 和 `detection_id` 匹配行。`cx,cy,w,h` 不一致的
-框保持原样并记入报告。无预测的行清除指定类别的预测标签和
-`eval_err_class`，并添加 `pred_skip`；有预测的行清除 `pred_skip`。
-`--sample-tag` 给 CSV 中已入库的样本追加标签，包括检测框标签
-未变化的样本。已有标签不会重复添加，预览时不会写入标签。
+- `--dataset`（必填）：现有的 FiftyOne 数据集名称，例如 `BBM08S_head`。
+- `--csv`（必填）：框级分类测试导出的扩展 CSV 路径，每次处理一张表。
+  必需列为 `sample_id`、`detection_id`、`cx,cy,w,h`、`class_id`、
+  `pred_class_id`、`pred_confidence`。无真值的行将 `class_id` 留空。
+- `--classes`（必填）：按模型输出 ID 从 0 开始排列的逗号分隔列表。
+  每项格式为 `预测类名:CSV真值ID`。例如 `eye_open_0:0,eye_open_2:2`
+  将真值 ID 0 映射到模型输出 ID 0，将真值 ID 2 映射到模型输出 ID 1。
+  未列出的有效真值 ID（如 1）计入 `skipped_class`，对应框标签保持原样。
+  可省略类名中的检测对象前缀，如用 `eye_open_2` 表示 `head-eye_open_2`；
+  两种写法都生成 `pred_eye_open_2`。
+- `--label-field`（可选，默认 `ground_truth`）：匹配和写回检测框的
+  FiftyOne 字段，字段类型须为 `Detections`。
+- `--sample-tag`（可选）：给 CSV 中匹配到的样本追加样本级标签，包括
+  框标签未更新的样本。标签只能使用英文字母、数字和下划线，已有标签不会重复追加。
+- `--dry-run`（可选）：读取数据集、执行匹配和校验、输出预计更新统计，
+  并在 `tmp/` 下生成问题 CSV。预览不会修改检测框或样本标签。
 
-输入为框级分类导出的扩展预测 CSV，每次处理一张表。--classes 顺序须与
-导出一致。匹配失败和几何不一致的行会报告到 tmp/，对应框保持原样。
+写回规则：
 
-示例（在 data_management 目录运行）::
+- 按 `sample_id` 和 `detection_id` 匹配检测框。匹配失败、`cx,cy,w,h`
+  不一致或值校验失败的行会记入问题 CSV，对应框标签保持原样。
+- 有有效预测时，根据 `pred_class_id` 从 `--classes` 取类名并追加预测标签。
+  有真值时按映射后的 ID 比较，结果不一致则追加 `err_class`。
+- 每行最多产生一个跳过标签：有预测但缺真值用 `skip_no_truth`，
+  有真值但预测字段全空用 `skip_no_pred`，
+  真值与预测都为空用 `skip_no_truth_and_pred`。
+  有预测内容但缺少 ID 或置信度时记为 `bad_pred`。
+- 标签只追加，已有的同名标签不重复追加。历史标签由人工清理。
+  框坐标、`detection.label` 和属性保留。
 
-    uv run python scripts/update_detection_pred_and_eval_tags_from_box_class_prediction_csv.py \\
-      --dataset BBM08S_head \\
-      --csv /path/to/test_lfwa.csv \\
-      --classes head-sex_0,head-sex_2 \\
-      --sample-tag sex_lfwa \\
+示例（在 data_management 目录复制下面整段命令，预览眼睛开闭预测标签）::
+
+    uv run python \
+      scripts/update_detection_pred_and_eval_tags_from_box_class_prediction_csv.py \
+      --dataset BBM08S_head \
+      --csv "/home/huangwenhua/project/2026_09_baby_monitor_08S/src/deep_learning/src/train/logs/image_classifiter_from_detect_box_head_eye_open_mobilenet_v2/version_1/test_v302.csv" \
+      --classes eye_open_0:0,eye_open_2:2 \
+      --sample-tag 261223 \
       --dry-run
 """
 
@@ -51,11 +66,13 @@ from data_management.prediction_writeback import (
 
 logger = logging.getLogger(__name__)
 
-EVAL_TAG = "eval_err_class"
-SKIP_TAG = "pred_skip"
+EVAL_TAG = "err_class"
+SKIP_NO_TRUTH = "skip_no_truth"
+SKIP_NO_PRED = "skip_no_pred"
+SKIP_NO_TRUTH_AND_PRED = "skip_no_truth_and_pred"
 CLASS_PART = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 SAMPLE_TAG = re.compile(r"[A-Za-z0-9_]+")
-PRED_COLUMNS = ("pred_class_id", "pred_class_name", "pred_confidence")
+TruthIdMap = dict[str, str]
 
 
 @dataclass(frozen=True)
@@ -69,6 +86,7 @@ class Decision:
     written: tuple[str, ...]
     issue: str | None = None
     detail: str = ""
+    skipped_class: bool = False
 
 
 @dataclass
@@ -118,6 +136,23 @@ def class_list(value: str) -> list[str]:
     return names
 
 
+def class_spec(value: str) -> tuple[list[str], TruthIdMap]:
+    """Parse output-ordered classes and their explicit truth IDs."""
+    names: list[str] = []
+    mapping: TruthIdMap = {}
+    for pred_id, entry in enumerate(value.split(",")):
+        name, _, truth_id = entry.strip().partition(":")
+        if not name or re.fullmatch(r"0|[1-9][0-9]*", truth_id) is None:
+            raise argparse.ArgumentTypeError("expected prediction_class:truth_id for every class")
+        if name in names:
+            raise argparse.ArgumentTypeError(f"duplicate prediction class: {name}")
+        if truth_id in mapping:
+            raise argparse.ArgumentTypeError(f"duplicate truth ID: {truth_id}")
+        names.append(name)
+        mapping[truth_id] = str(pred_id)
+    return class_list(",".join(names)), mapping
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse the class prediction write-back arguments."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -126,8 +161,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--classes",
         required=True,
-        type=class_list,
-        help="Classes in class ID order, for example head-sex_0,head-sex_2.",
+        type=class_spec,
+        help="Prediction classes in model output order, e.g. eye_open_0:0,eye_open_2:2 (name:truth_id).",
     )
     parser.add_argument(
         "--label-field",
@@ -146,26 +181,36 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Print the plan and write the issue CSV without changing tags.",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    args.classes, args.truth_mapping = args.classes
+    return args
 
 
 def read_prediction_csv(path: Path, classes: list[str]) -> list[CsvRow]:
     """Load the class prediction table."""
-    columns = ["class_name", *PRED_COLUMNS]
-    return common.read_rows(path, columns, columns, optional_columns=("class_id",))
+    columns = ["class_id", "pred_class_id", "pred_confidence"]
+    return common.read_rows(path, columns, columns, optional_columns=("pred_class_name",))
 
 
-def decide_tags(tags: object, row: CsvRow, classes: list[str]) -> Decision:
+def decide_tags(
+    tags: object, row: CsvRow, classes: list[str], mapping: TruthIdMap
+) -> Decision:
     """Return the tags this box should carry for the selected classes."""
     original = [tag for tag in list(tags or [])]
-    managed = {pred_tag(name) for name in classes}
-    kept = [tag for tag in original if tag not in managed and tag not in {EVAL_TAG, SKIP_TAG}]
-    predictions = [row.values[column] for column in PRED_COLUMNS]
-    if all(value == "" for value in predictions):
-        truth_issue = _ground_truth_issue(row, classes)
-        if truth_issue is not None:
-            return Decision(original, False, False, False, (), *truth_issue)
-        skipped = [*kept, SKIP_TAG]
+    pred_id = row.values["pred_class_id"]
+    confidence = row.values["pred_confidence"]
+    csv_pred_name = row.values.get("pred_class_name", "")
+    class_id = row.values["class_id"]
+    mapped_id = None
+    if class_id:
+        if re.fullmatch(r"0|[1-9][0-9]*", class_id) is None:
+            return Decision(original, False, False, False, (), "bad_label", f"class_id={class_id}")
+        mapped_id = mapping.get(class_id)
+        if mapped_id is None:
+            return Decision(original, False, False, False, (), skipped_class=True)
+    if not (pred_id or confidence or csv_pred_name):
+        skip_tag = SKIP_NO_PRED if class_id else SKIP_NO_TRUTH_AND_PRED
+        skipped = original if skip_tag in original else [*original, skip_tag]
         return Decision(
             tags=skipped,
             changed=skipped != original,
@@ -173,19 +218,21 @@ def decide_tags(tags: object, row: CsvRow, classes: list[str]) -> Decision:
             eval_err=False,
             written=(),
         )
-    if any(value == "" for value in predictions):
+    if not pred_id or not confidence:
         return Decision(original, False, False, False, (), "bad_pred", "partial scores")
 
-    pred_id, pred_name, confidence = predictions
     try:
         number = float(confidence)
     except ValueError:
         return Decision(original, False, False, False, (), "bad_pred", f"pred_confidence={confidence}")
     if not math.isfinite(number):
         return Decision(original, False, False, False, (), "bad_pred", f"pred_confidence={confidence}")
-    if pred_name not in classes:
-        return Decision(original, False, False, False, (), "bad_pred", f"pred_class_name={pred_name}")
-    if pred_id != str(classes.index(pred_name)):
+    pred_name = next((name for index, name in enumerate(classes) if pred_id == str(index)), None)
+    if pred_name is None or (
+        csv_pred_name
+        and csv_pred_name != pred_name
+        and ("-" in pred_name or class_stem(csv_pred_name) != pred_name)
+    ):
         return Decision(
             original,
             False,
@@ -193,18 +240,15 @@ def decide_tags(tags: object, row: CsvRow, classes: list[str]) -> Decision:
             False,
             (),
             "bad_pred",
-            f"pred_class_id={pred_id} pred_class_name={pred_name}",
+            f"pred_class_id={pred_id} pred_class_name={csv_pred_name}",
         )
-    truth_issue = _ground_truth_issue(row, classes)
-    if truth_issue is not None:
-        return Decision(original, False, False, False, (), *truth_issue)
-
-    truth = row.values["class_name"]
-    chosen = pred_tag(pred_name)
-    new_tags = [*kept, chosen]
-    mismatched = truth != "" and truth != pred_name
+    additions = [pred_tag(pred_name)]
+    mismatched = mapped_id is not None and mapped_id != pred_id
     if mismatched:
-        new_tags.append(EVAL_TAG)
+        additions.append(EVAL_TAG)
+    elif not class_id:
+        additions.append(SKIP_NO_TRUTH)
+    new_tags = [*original, *(tag for tag in additions if tag not in original)]
     return Decision(
         tags=new_tags,
         changed=new_tags != original,
@@ -212,21 +256,6 @@ def decide_tags(tags: object, row: CsvRow, classes: list[str]) -> Decision:
         eval_err=mismatched,
         written=(class_stem(pred_name),),
     )
-
-
-def _ground_truth_issue(row: CsvRow, classes: list[str]) -> tuple[str, str] | None:
-    """Reject a ground-truth cell this run cannot compare."""
-    truth = row.values["class_name"]
-    class_id = row.values.get("class_id", "")
-    if truth == "":
-        if class_id != "":
-            return "bad_label", f"class_id={class_id}"
-        return None
-    if truth not in classes:
-        return "bad_label", f"class_name={truth}"
-    if class_id != "" and class_id != str(classes.index(truth)):
-        return "bad_label", f"class_id={class_id} class_name={truth}"
-    return None
 
 
 def apply_predictions(
@@ -237,12 +266,13 @@ def apply_predictions(
     dry_run: bool,
     *,
     sample_tag: str | None = None,
+    mapping: TruthIdMap,
 ) -> ApplyResult:
     """Update detection tags. Returns counts; the dataset changes only when ``dry_run`` is false."""
     result = ApplyResult(written={class_stem(name): 0 for name in classes})
 
     def decide(tags: object, row: CsvRow) -> Decision:
-        decision = decide_tags(tags, row, classes)
+        decision = decide_tags(tags, row, classes, mapping)
         if decision.eval_err:
             result.eval_err += 1
         return decision
@@ -272,7 +302,8 @@ def append_sample_tag(dataset: fo.Dataset, sample_ids: set[str], tag: str) -> No
 def report_values(args: argparse.Namespace, result: ApplyResult, report: Path) -> dict[str, object]:
     """Stdout fields, in print order."""
     values = common.report_counts(args, result, "classes")
-    values["eval_err_class"] = result.eval_err
+    values["skipped_class"] = result.skipped_class
+    values[EVAL_TAG] = result.eval_err
     for name in args.classes:
         values[pred_tag(name)] = result.written[class_stem(name)]
     if args.sample_tag:
@@ -296,6 +327,7 @@ def run(args: argparse.Namespace, dataset: fo.Dataset | None = None) -> int:
         args.label_field,
         args.dry_run,
         sample_tag=args.sample_tag,
+        mapping=args.truth_mapping,
     )
     report = common.write_issues(Path(__file__).stem, args.dataset, result.issues)
     common.print_report(report_values(args, result, report))
