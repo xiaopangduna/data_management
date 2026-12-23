@@ -1,4 +1,14 @@
-"""Rename images in a directory using their SHA-256 content hash."""
+"""Rename images in a directory using their SHA-256 content hash.
+
+默认只处理当前层，--recursive 扫描子目录。扩展名转为小写，内容和扩展名
+相同的文件用 -2、-3 等后缀保留。应在入库前运行，因为此操作不更新标注
+文件或 FiftyOne 中已有的路径。
+
+示例（在 data_management 目录运行）::
+
+    uv run python scripts/rename_images_by_hash.py /path/to/images --dry-run
+    uv run python scripts/rename_images_by_hash.py /path/to/images
+"""
 
 from __future__ import annotations
 

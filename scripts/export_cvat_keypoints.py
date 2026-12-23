@@ -6,6 +6,31 @@ in the same group. The skeleton keeps the FiftyOne label, which must start with
 original label. A sample whose boxes and keypoints of that label do not pair
 stops the run. After a successful upload, each selected sample is tagged
 ``cvat_<anno-key>``.
+
+42 点使用 keypoints、configs/face_keypoint_42.json 和独立项目；68 点
+使用 keypoints_68、configs/face_keypoint_68.json 和另一项目。
+骨架配置将库中的点名映射到 [x, y]，已有项目沿用其模板。框和点按
+instance 配对，或在图中各只有一个时配对。两套点共用 kpt_face 框。
+
+示例（在 data_management 目录运行）::
+
+    uv run python scripts/export_cvat_keypoints.py \\
+      --dataset BBM08S_head \\
+      --sample-tags kpt_train \\
+      --anno-key cvat_kpt_42 \\
+      --keypoints-field keypoints \\
+      --project-name BBM08S_head_keypoints_42 \\
+      --skeleton-config configs/face_keypoint_42.json \\
+      --dry-run
+
+    uv run python scripts/export_cvat_keypoints.py \\
+      --dataset BBM08S_head \\
+      --sample-tags kpt68_train_copy \\
+      --anno-key cvat_kpt_68 \\
+      --keypoints-field keypoints_68 \\
+      --project-name BBM08S_head_keypoints_68 \\
+      --skeleton-config configs/face_keypoint_68.json \\
+      --dry-run
 """
 
 from __future__ import annotations

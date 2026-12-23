@@ -1,4 +1,17 @@
-"""Append sample tags by unique SHA-256, then unique perceptual hash."""
+"""Append sample tags by unique SHA-256, then unique perceptual hash.
+
+只追加 sample tags，跳过无法唯一匹配的图片，不创建样本。
+--recursive 扫描子目录。未匹配、读取失败和歧义等记录到
+tmp/update_tags_<数据集>.csv，预览也会覆盖该报告。
+
+示例（在 data_management 目录运行）::
+
+    uv run python scripts/update_tags.py \\
+      --dataset BBM08S_head \\
+      --images-dir /path/to/selected_images \\
+      --sample-tags relabel,review \\
+      --dry-run
+"""
 
 from __future__ import annotations
 

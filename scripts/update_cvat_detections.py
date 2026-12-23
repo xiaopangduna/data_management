@@ -5,6 +5,19 @@ snapshot taken before the download. Labels starting with ``kpt`` are refused.
 Samples whose requested boxes or CVAT attribute values changed gain
 ``--sample-tags`` and ``changed``. The ``cvat_<anno-key>`` tag from export is
 left in place.
+
+同类框按位置配对。有图像尺寸时，各边移动不超过 5 像素视为未改，
+框数量变化仍计为更改。不传 --attributes 时，配对框保留原字段及
+label tags。原有 age_* tag 可在写回后用 update_tags_from_attributes.py 同步。
+
+示例（在 data_management 目录运行）::
+
+    uv run python scripts/update_cvat_detections.py \\
+      --dataset BBM08S_head \\
+      --anno-key cvat_head_261012 \\
+      --labels baby_head,adult_head \\
+      --sample-tags label_cvat_261012 \\
+      --dry-run
 """
 
 from __future__ import annotations

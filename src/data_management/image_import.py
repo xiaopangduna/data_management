@@ -23,6 +23,7 @@ from data_management.yolo_import import (
     BATCH_SIZE,
     REPORT_SUBDIR,
     PendingSample,
+    exif_orientation_issue,
     issue_row,
     load_existing_filepaths,
     scan_images,
@@ -49,6 +50,7 @@ class ImageMedia:
 class ImagePrepareResult:
     items_count: int = 0
     skipped: int = 0
+    rejected_orientation: int = 0
     issues: list[dict[str, str]] = field(default_factory=list)
     pending: list[PendingSample] = field(default_factory=list)
 
@@ -74,6 +76,11 @@ def prepare_images(
     for filepath, filename, _stem in items:
         if filepath in existing:
             result.skipped += 1
+            continue
+        issue = exif_orientation_issue(filepath, filename)
+        if issue is not None:
+            result.issues.append(issue)
+            result.rejected_orientation += 1
             continue
         if dry_run:
             continue
@@ -145,7 +152,7 @@ def _import_fiftyone():
 
 
 def _print_counts(result: ImagePrepareResult, csv_path: str, media_errors: int | None) -> None:
-    new_samples = result.items_count - result.skipped
+    new_samples = result.items_count - result.skipped - result.rejected_orientation
     media = "" if media_errors is None else f" media_errors={media_errors}"
     print(
         f"scanned={result.items_count} new_samples={new_samples} "

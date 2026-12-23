@@ -18,6 +18,18 @@ prediction clears the selected class tags and ``eval_err_class``, then sets
 tag to every sample listed in the CSV and present in the dataset, including
 samples whose detection tags do not change. A sample that already has the tag
 is not tagged twice. A dry run does not write it.
+
+输入为框级分类导出的扩展预测 CSV，每次处理一张表。--classes 顺序须与
+导出一致。匹配失败和几何不一致的行会报告到 tmp/，对应框保持原样。
+
+示例（在 data_management 目录运行）::
+
+    uv run python scripts/update_detection_pred_and_eval_tags_from_box_class_prediction_csv.py \\
+      --dataset BBM08S_head \\
+      --csv /path/to/test_lfwa.csv \\
+      --classes head-sex_0,head-sex_2 \\
+      --sample-tag sex_lfwa \\
+      --dry-run
 """
 
 from __future__ import annotations

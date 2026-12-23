@@ -7,6 +7,18 @@ Columns ``attr_*`` become detection integer fields after stripping the prefix,
 lowercasing, replacing ``-`` with ``_``, and prefixing ``n_`` when the name
 starts with a digit. ``--attrs`` limits which of those fields are written.
 ``--attrs no_attr`` writes boxes only.
+
+图片应先由 import_images.py 入库。class_id 须为非负整数，同一 class_name
+只能对应一个 ID。attr_* 的值可以是任意整数。
+
+示例（在 data_management 目录运行）::
+
+    uv run python scripts/update_box_and_attrs_from_csv.py \\
+      --dataset face \\
+      --csv /path/to/train_73.csv \\
+      --attrs Male,Asian,White \\
+      --sample-tags lfwa_train \\
+      --dry-run
 """
 
 from __future__ import annotations

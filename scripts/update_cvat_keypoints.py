@@ -11,6 +11,16 @@ does deleting the box or the whole skeleton. Samples whose box or points moved g
 ``--sample-tags`` and ``changed``. The ``cvat_<anno-key>`` tag from the upload
 is left in place. ``--dry-run`` downloads the task and prints how many samples
 changed, without writing the dataset.
+
+写回时沿用导出记录中的字段、项目和骨架配置。
+
+示例（在 data_management 目录运行）::
+
+    uv run python scripts/update_cvat_keypoints.py \\
+      --dataset BBM08S_head \\
+      --anno-key cvat_kpt_42 \\
+      --sample-tags kpt_cvat \\
+      --dry-run
 """
 
 from __future__ import annotations

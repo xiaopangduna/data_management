@@ -8,6 +8,21 @@ is tagged ``cvat_<anno-key>``.
 
 Images are split across CVAT tasks so each upload stays under the server body
 limit. Those tasks share one project and one ``--anno-key``.
+
+--anno-key 必须唯一，写回时沿用。批次按 800 MB、512 张上限拆分，首个
+任务沿用 --anno-key，后续追加 _1、_2。--project-name 默认用数据集名，
+已有项目标签及属性应与本次导出匹配。若要编辑 age 等字段，先用
+update_label_attributes_from_tags.py 转换，再用 --attributes age=0,1,2
+和包含该字段的项目导出。
+
+示例（在 data_management 目录运行）::
+
+    uv run python scripts/export_cvat_detections.py \\
+      --dataset BBM08S_head \\
+      --sample-tags relabel \\
+      --anno-key cvat_head_261012 \\
+      --labels head \\
+      --dry-run
 """
 
 from __future__ import annotations

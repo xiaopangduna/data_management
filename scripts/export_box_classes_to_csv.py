@@ -14,6 +14,14 @@ relative to the CSV directory and points at the original image. The dataset is
 not modified. One command writes ``<name>.csv`` and ``<name>.json``. The name
 is the ``--sample-tags`` values joined by ``_`` in the order given.
 
+供 ImageClassifierFromDetectBox 训练或评估使用。CSV 列依次为
+sample_id,detection_id,path_img,class_name,class_id,cx,cy,w,h,img_w,img_h。
+框坐标为归一化中心点和宽高，img_w/img_h 为像素尺寸。没有匹配框的图
+不写行，计入 negative_images。没有匹配框、缺少框 ID 或产物已存在时
+停止，避免产生空表或覆盖文件。--dry-run 只预览。预测可交给
+update_detection_pred_and_eval_tags_from_box_class_prediction_csv.py，
+保持 --classes 的顺序一致。
+
 Example::
 
     uv run python scripts/export_box_classes_to_csv.py \\

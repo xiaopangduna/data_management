@@ -11,6 +11,18 @@ stored detection of those classes is removed. Other labels stay. An empty
 txt clears those classes.
 The value ``coco`` uses the 80 COCO names in class-id order. Does not create
 samples or change filepaths, sha256, or phash.
+
+空 txt 清掉对应类别；缺少 txt 的样本保持原样。多个 split 各跑一次。
+
+示例（在 data_management 目录运行）::
+
+    uv run python scripts/update_yolo_labels.py \\
+      --dataset BBM08S_head \\
+      --images-dir /path/to/images/train \\
+      --label-dir /path/to/labels/train \\
+      --classes baby_head,adult_head \\
+      --sample-tags head,train \\
+      --dry-run
 """
 
 from __future__ import annotations

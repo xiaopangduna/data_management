@@ -5,6 +5,15 @@
 box. Names only stored as dynamic attributes are cleared by scanning. With
 ``--classes head``, only those labels lose the values; the schema stays so
 other classes keep the fields. Existing label tags are not changed.
+
+先用 --dry-run 核对范围。全库删除后可重启 FiftyOne App 以刷新字段列表。
+
+示例（在 data_management 目录运行）::
+
+    uv run python scripts/delete_label_attributes.py \\
+      --dataset BBM08S_head \\
+      --fields eyeglasses,male,young \\
+      --dry-run
 """
 
 from __future__ import annotations

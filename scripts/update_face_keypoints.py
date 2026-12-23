@@ -12,6 +12,19 @@ A 68-point file is written to ``keypoints_68``. Both use the box label
 ``kpt_face``. When the other point field already has that face, the existing
 box is left in place. The 68-to-42 mapping stays in the training code. Other
 detection labels are kept. A rerun replaces only this label.
+
+按 split 分别运行。68 点使用点名数已校正为 68 的 JSON，原始 69 点名
+文件不能直接导入。哈希歧义的样本会跳过。问题记录到
+tmp/update_face_keypoints_<数据集>.csv。
+
+示例（在 data_management 目录运行）::
+
+    uv run python scripts/update_face_keypoints.py \\
+      --dataset BBM08S_head \\
+      --image-dir /path/to/train_0428_by/images \\
+      --json /path/to/train_0428_by/instance_train.json \\
+      --sample-tags kpt_train \\
+      --dry-run
 """
 
 from __future__ import annotations

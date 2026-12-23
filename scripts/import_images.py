@@ -4,6 +4,18 @@ Creates a persistent dataset if needed and appends images whose resolved
 filepath is not already present. New samples store sha256, phash, and
 image metadata. Does not read labels. Existing samples are skipped entirely.
 Only the given directory is scanned unless --recursive is set.
+
+入库前先校正图片像素方向，并移除 Orientation 标签或使其为 1。
+其它 Orientation 值的新图会跳过，问题 CSV 记为 exif_orientation；预览
+也执行这项检查。若后续导入 YOLO 标签，坐标须对应校正后的图片。
+
+示例（在 data_management 目录运行）::
+
+    uv run python scripts/import_images.py \\
+      --dataset BBM08S_head \\
+      --images-dir /path/to/staging/new \\
+      --sample-tags head,train \\
+      --dry-run
 """
 
 from __future__ import annotations

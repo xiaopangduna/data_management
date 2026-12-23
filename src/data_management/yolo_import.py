@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 
+from PIL import Image
+
 logger = logging.getLogger(__name__)
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
@@ -346,6 +348,23 @@ def _sample_relpath(
     return relative_posix_path(images_dir / filename, relpath_root)
 
 
+def exif_orientation_issue(filepath: str, filename: str) -> dict[str, str] | None:
+    """Report images whose display direction requires an EXIF transform."""
+    try:
+        with Image.open(filepath) as image:
+            orientation = image.getexif().get(274)
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return None
+    if orientation in (None, 1):
+        return None
+    return issue_row(
+        "exif_orientation",
+        filepath=filepath,
+        filename=filename,
+        detail=f"EXIF Orientation={orientation}; normalize pixels before importing",
+    )
+
+
 def prepare_leaf(
     images_dir: Path,
     tags: list[str],
@@ -383,6 +402,10 @@ def prepare_leaf(
     for filepath, filename, stem in items:
         if filepath in existing:
             result.skipped += 1
+            continue
+        issue = exif_orientation_issue(filepath, filename)
+        if issue is not None:
+            result.issues.append(issue)
             continue
         result.new_filepaths.append(filepath)
         relpath = _sample_relpath(images_dir, filename, relpath_root)

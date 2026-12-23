@@ -18,6 +18,14 @@ Rows are matched on ``sample_id`` and ``detection_id``. A box whose
 ``cx,cy,w,h`` no longer matches is left unchanged and reported. A row with no
 probabilities clears the selected prediction tags and those families'
 ``err_attr_*`` tags for that box.
+
+输入为模型生成的属性预测 CSV，每次处理一张表。建议先预览::
+
+    uv run python scripts/update_detection_pred_and_eval_tags_from_box_attr_prediction_csv.py \\
+      --dataset public_data \\
+      --csv /path/to/attribute_predictions.csv \\
+      --attrs age_0,age_1,age_2,age_3,eye_open_0,eye_open_2 \\
+      --dry-run
 """
 
 from __future__ import annotations

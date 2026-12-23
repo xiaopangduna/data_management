@@ -9,6 +9,19 @@ absolute xywh pixels. Visibility is written as stored: 0 unlabeled, 1 occluded,
 a broken pair, or no image size are skipped and listed in
 ``tmp/export_coco_keypoints_<dataset>.csv``. Duplicate image file names stop
 the run. Images with no face are not exported.
+
+分别为 train、val、test 调整 --split、--sample-tags 和输出目录。
+68 点改用 --keypoints-field keypoints_68，并独立输出。
+
+示例（在 data_management 目录运行）::
+
+    uv run python scripts/export_coco_keypoints.py \\
+      --dataset BBM08S_head \\
+      --out-dir /path/to/v001_face_42/train \\
+      --split train \\
+      --sample-tags kpt_train \\
+      --keypoints-field keypoints \\
+      --dry-run
 """
 
 from __future__ import annotations

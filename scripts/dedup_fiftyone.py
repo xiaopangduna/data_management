@@ -11,6 +11,15 @@ write ``dup_group`` / ``dup_of`` (``exact:<sha256>`` or ``near:<phash>``).
 Default is tags only. ``--apply-deletes`` removes drop-tagged samples from the
 dataset (not disk files). Every run writes CSVs under ``tmp/`` (including
 ``--dry-run``). Does not create datasets.
+
+先预览，再运行脚本打标，在 App 中按 dup_group 分组复核 drop 样本。
+关键点训练导出默认排除 drop 样本，YOLO 导出按 sample tags 选图。
+
+示例（在 data_management 目录运行）::
+
+    uv run python scripts/dedup_fiftyone.py --dataset BBM08S_head --dry-run
+    uv run python scripts/dedup_fiftyone.py --dataset BBM08S_head
+    uv run python scripts/dedup_fiftyone.py --dataset BBM08S_head --apply-deletes
 """
 
 from __future__ import annotations

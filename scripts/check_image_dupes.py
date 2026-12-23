@@ -13,6 +13,33 @@ CSV under ``tmp/``. Copies ``new``, ``corrupt``, ``abnormal``, and
 ``abnormal/``. ``--save-dupes`` also copies ``exact_dup``, ``near_dup``,
 ``batch_dup``, and ``batch_near``. Outputs use ``{sha256}{ext}`` flat names by
 default. Does not modify the dataset.
+
+默认递归，可用 --no-recursive 或 --suffixes 缩小扫描范围。
+--no-rename-by-hash 保留原文件名。将输出的 new/ 交给 import_images.py。
+报告为 tmp/check_image_dupes_<数据集>.csv 或 tmp/check_image_dupes_folder.csv。
+--hamming-max 在目录内只与此前保留的图片比较，不做连通分量合并。
+
+示例（在 data_management 目录运行）::
+
+    # 仅检查文件夹（不连库）
+    uv run python scripts/check_image_dupes.py \\
+      --images-dir /path/to/candidates \\
+      --out-dir /path/to/staging \\
+      --dry-run
+
+    # 文件夹内近重复：先看 new= 是否接近目标张数，再去掉 --dry-run
+    uv run python scripts/check_image_dupes.py \\
+      --images-dir /path/to/candidates \\
+      --out-dir /path/to/staging \\
+      --hamming-max 8 \\
+      --dry-run
+
+    # 对照 FiftyOne 库
+    uv run python scripts/check_image_dupes.py \\
+      --dataset BBM08S_head \\
+      --images-dir /path/to/candidates \\
+      --out-dir /path/to/staging \\
+      --dry-run
 """
 
 from __future__ import annotations
