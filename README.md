@@ -41,7 +41,20 @@ uv run fiftyone app launch <dataset>
 - **检测框**：用 [export_cvat_detections.py](scripts/export_cvat_detections.py) 按 sample tags 发起任务，修订后用 [update_cvat_detections.py](scripts/update_cvat_detections.py) 按同一 `--anno-key` 写回。
 - **人脸关键点**：用 [export_cvat_keypoints.py](scripts/export_cvat_keypoints.py) 上传人脸框和骨架，再用 [update_cvat_keypoints.py](scripts/update_cvat_keypoints.py) 写回。42 点和 68 点使用各自的字段、骨架配置和 CVAT 项目。
 - **年龄等框属性**：需要在 CVAT 编辑由框 tag 表示的年龄时，先用 [update_label_attributes_from_tags.py](scripts/update_label_attributes_from_tags.py) 转成字段，再导出到包含该属性的项目。标注写回后，如训练导出依赖 tag，用 [update_tags_from_attributes.py](scripts/update_tags_from_attributes.py) 同步回 tag。
-
+```bash
+uv run python scripts/update_label_attributes_from_tags.py \
+  --dataset public_data \
+  --sample-tags lfwa \
+  --classes head \
+  --fields has_glasses \
+  --fields has_hat \
+  --fields sex \
+  --fields race \
+  --fields age \
+  --fields bald \
+  --fields eye_open \
+  --dry-run
+```
 ### 4. 导出训练数据
 
 - **YOLO 检测数据**：用 [export_yolo.py](scripts/export_yolo.py) 按样本标签导出训练、验证或测试数据。

@@ -33,13 +33,13 @@ r"""将互斥的单类别预测写入 FiftyOne 检测框标签。
 
 示例（在 data_management 目录复制下面整段命令，预览眼睛开闭预测标签）::
 
-    uv run python \
-      scripts/update_detection_pred_and_eval_tags_from_box_class_prediction_csv.py \
-      --dataset BBM08S_head \
-      --csv "/home/huangwenhua/project/2026_09_baby_monitor_08S/src/deep_learning/src/train/logs/image_classifiter_from_detect_box_head_eye_open_mobilenet_v2/version_1/test_v302.csv" \
-      --classes eye_open_0:0,eye_open_2:2 \
-      --sample-tag 261223 \
-      --dry-run
+uv run python \
+    scripts/update_detection_pred_and_eval_tags_from_box_class_prediction_csv.py \
+    --dataset BBM08S_head \
+    --csv "/home/huangwenhua/project/2026_09_baby_monitor_08S/src/deep_learning/src/train/logs/image_classifiter_from_detect_box_head_eye_open_mobilenet_v2/version_1/test_v302.csv" \
+    --classes eye_open_0:0,eye_open_2:2 \
+    --sample-tag 261223 \
+    --dry-run
 """
 
 from __future__ import annotations

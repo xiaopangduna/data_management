@@ -12,11 +12,11 @@ path_img、path_label_detect_yolo 以及 sample_id。默认软链接原图；
 
 示例（在 data_management 目录运行）::
 
-    uv run python scripts/export_yolo.py \\
-      --dataset BBM08S_head \\
-      --out-dir /path/to/BBM08S_head_yolo \\
-      --sample-tags train \\
-      --classes head-age_0
+uv run python scripts/export_yolo.py \
+    --dataset BBM08S_head \
+    --out-dir /path/to/BBM08S_head_yolo \
+    --sample-tags train \
+    --classes head-age_0
 """
 
 from __future__ import annotations

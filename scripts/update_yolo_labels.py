@@ -13,13 +13,13 @@
 
 示例（在 data_management 目录运行）::
 
-    uv run python scripts/update_yolo_labels.py \\
-      --dataset BBM08S_head \\
-      --images-dir /path/to/images/train \\
-      --label-dir /path/to/labels/train \\
-      --classes baby_head,adult_head \\
-      --sample-tags head,train \\
-      --dry-run
+uv run python scripts/update_yolo_labels.py \
+    --dataset BBM08S_head \
+    --images-dir /path/to/images/train \
+    --label-dir /path/to/labels/train \
+    --classes baby_head,adult_head \
+    --sample-tags head,train \
+    --dry-run
 """
 
 from __future__ import annotations
