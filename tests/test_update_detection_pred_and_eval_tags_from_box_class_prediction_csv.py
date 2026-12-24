@@ -132,8 +132,10 @@ def test_decide_tags_flags_disagreement_and_blank_scores():
     outside = prediction_row("head-eye_open_0", "0", "head-sex_2", "1")
     assert script.decide_tags(["sex_2"], outside, CLASSES, {"1": "1"}).skipped_class
 
-    mismatched_id = prediction_row("head-sex_2", "1", "head-sex_2", "0")
-    assert script.decide_tags(["sex_2"], mismatched_id, CLASSES, TRUTH_MAPPING).issue == "bad_pred"
+    mismatched_name = prediction_row("head-sex_2", "1", "head-sex_2", "0")
+    decision = script.decide_tags(["sex_2"], mismatched_name, CLASSES, TRUTH_MAPPING)
+    assert decision.issue is None
+    assert decision.tags == ["sex_2", "pred_sex_0", "err_class"]
 
     unknown_pred = prediction_row("head-sex_2", "1", "head-sex_9", "2")
     assert script.decide_tags(["sex_2"], unknown_pred, CLASSES, TRUTH_MAPPING).issue == "bad_pred"

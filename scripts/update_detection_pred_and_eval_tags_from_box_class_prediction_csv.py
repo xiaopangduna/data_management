@@ -10,8 +10,7 @@ r"""将互斥的单类别预测写入 FiftyOne 检测框标签。
   每项格式为 `预测类名:CSV真值ID`。例如 `eye_open_0:0,eye_open_2:2`
   将真值 ID 0 映射到模型输出 ID 0，将真值 ID 2 映射到模型输出 ID 1。
   未列出的有效真值 ID（如 1）计入 `skipped_class`，对应框标签保持原样。
-  可省略类名中的检测对象前缀，如用 `eye_open_2` 表示 `head-eye_open_2`；
-  两种写法都生成 `pred_eye_open_2`。
+  类名仅用于生成预测标签，例如 `eye_open_2` 生成 `pred_eye_open_2`。
 - `--label-field`（可选，默认 `ground_truth`）：匹配和写回检测框的
   FiftyOne 字段，字段类型须为 `Detections`。
 - `--sample-tag`（可选）：给 CSV 中匹配到的样本追加样本级标签，包括
@@ -24,7 +23,7 @@ r"""将互斥的单类别预测写入 FiftyOne 检测框标签。
 - 按 `sample_id` 和 `detection_id` 匹配检测框。匹配失败、`cx,cy,w,h`
   不一致或值校验失败的行会记入问题 CSV，对应框标签保持原样。
 - 有有效预测时，根据 `pred_class_id` 从 `--classes` 取类名并追加预测标签。
-  有真值时按映射后的 ID 比较，结果不一致则追加 `err_class`。
+  评估只比较映射后的 `class_id` 与 `pred_class_id`，不一致则追加 `err_class`。
 - 每行最多产生一个跳过标签：有预测但缺真值用 `skip_no_truth`，
   有真值但预测字段全空用 `skip_no_pred`，
   真值与预测都为空用 `skip_no_truth_and_pred`。
@@ -189,7 +188,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def read_prediction_csv(path: Path, classes: list[str]) -> list[CsvRow]:
     """Load the class prediction table."""
     columns = ["class_id", "pred_class_id", "pred_confidence"]
-    return common.read_rows(path, columns, columns, optional_columns=("pred_class_name",))
+    return common.read_rows(path, columns, columns)
 
 
 def decide_tags(
@@ -199,7 +198,6 @@ def decide_tags(
     original = [tag for tag in list(tags or [])]
     pred_id = row.values["pred_class_id"]
     confidence = row.values["pred_confidence"]
-    csv_pred_name = row.values.get("pred_class_name", "")
     class_id = row.values["class_id"]
     mapped_id = None
     if class_id:
@@ -208,7 +206,7 @@ def decide_tags(
         mapped_id = mapping.get(class_id)
         if mapped_id is None:
             return Decision(original, False, False, False, (), skipped_class=True)
-    if not (pred_id or confidence or csv_pred_name):
+    if not (pred_id or confidence):
         skip_tag = SKIP_NO_PRED if class_id else SKIP_NO_TRUTH_AND_PRED
         skipped = original if skip_tag in original else [*original, skip_tag]
         return Decision(
@@ -228,20 +226,8 @@ def decide_tags(
     if not math.isfinite(number):
         return Decision(original, False, False, False, (), "bad_pred", f"pred_confidence={confidence}")
     pred_name = next((name for index, name in enumerate(classes) if pred_id == str(index)), None)
-    if pred_name is None or (
-        csv_pred_name
-        and csv_pred_name != pred_name
-        and ("-" in pred_name or class_stem(csv_pred_name) != pred_name)
-    ):
-        return Decision(
-            original,
-            False,
-            False,
-            False,
-            (),
-            "bad_pred",
-            f"pred_class_id={pred_id} pred_class_name={csv_pred_name}",
-        )
+    if pred_name is None:
+        return Decision(original, False, False, False, (), "bad_pred", f"pred_class_id={pred_id}")
     additions = [pred_tag(pred_name)]
     mismatched = mapped_id is not None and mapped_id != pred_id
     if mismatched:
