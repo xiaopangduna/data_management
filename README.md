@@ -66,6 +66,7 @@ uv run python scripts/update_label_attributes_from_tags.py \
 
 - **分类预测**：用 [分类预测写回脚本](scripts/update_detection_pred_and_eval_tags_from_box_class_prediction_csv.py) 将预测标签和分类错误标记写回原框。
 - **属性预测**：用 [属性预测写回脚本](scripts/update_detection_pred_and_eval_tags_from_box_attr_prediction_csv.py) 将预测标签和各属性的错误标记写回原框。之后在 FiftyOne App 中筛选并复核。
+- **检测预测和漏检误检**：用 [检测复核写回脚本](scripts/update_detection_eval_from_detect_boxes_csv.py) 把预测框写入 `predictions`，再按 FiftyOne 当前真值框重算。框上打 `eval_tp`、`eval_fn`、`eval_fp_dup`、`eval_fp_loc`、`eval_fp_bg`。`--classes` 必填，按 class id 顺序对应 `detection.label`。`--sample-tag` 只标记这一波写回覆盖的样本。
 
 ## 操作约定
 
