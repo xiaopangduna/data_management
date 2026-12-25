@@ -1,15 +1,20 @@
 """将检测测试 CSV 中的预测框写回 FiftyOne，并按库内真值框重算评估标签。
 
 输入是训练仓库测试写出的 ``test_detect_boxes.csv``。一行一个框。
-写回只使用 ``source=pred`` 的预测框。CSV 里导出时的 ``kind`` 和真值行
+写回使用 ``source=pred`` 的预测框，``source=no_boxes`` 表示明确的零框
+结果。未出现在 CSV 中的样本不参与评估。CSV 的 ``kind`` 和真值框坐标
 不参与匹配。
 
 写回规则：
 
 - ``--classes`` 必填，按 class id 顺序对应 FiftyOne 的 ``detection.label``。
-- 按 ``sample_id`` 汇总预测框，写入 ``--pred-field``，默认 ``predictions``。
+- 优先匹配现有 ``sample_id``，再尝试唯一 SHA-256 和唯一精确 pHash。
+  可提供 ``sha256``、``phash`` 或相对 CSV 的 ``path_img`` 供计算。
+  哈希匹配有歧义时记录问题并跳过。按匹配到的样本汇总预测框，
+  写入 ``--pred-field``，默认 ``predictions``。
 - 同一张图内，同类预测框按置信度从高到低，和 ``--label-field`` 里当前
-  真值框按 IoU 贪心匹配。默认 IoU 阈值为 0.5。
+  真值框按 IoU 贪心匹配。默认 IoU 阈值为 0.5。未提供置信度的框
+  排在有置信度的框之后，按 CSV 行号排序。
 - 配对成功的预测框和真值框打 ``eval_tp``，未配对真值框打 ``eval_fn``。
 - 未配对预测框按误检类型打 ``eval_fp_dup``、``eval_fp_loc`` 或 ``eval_fp_bg``。
   与同类真值 IoU 达到匹配阈值但真值已被占用为 ``eval_fp_dup``，
@@ -40,10 +45,14 @@ import logging
 import math
 import re
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from pathlib import Path
 
 import fiftyone as fo
+
+from data_management.media_hash import compute_phash_hex, compute_sha256_hex
+from data_management.utils.phash import normalize_hash
 
 from data_management.prediction_writeback import (
     DEFAULT_LABEL_FIELD,
@@ -88,7 +97,7 @@ LEGACY_SAMPLE_EVAL_TAGS = {
 }
 SAMPLE_TAG = re.compile(r"[A-Za-z0-9_]+")
 ISSUE_FIELDS = ("issue", "sample_id", "kind", "detail")
-REQUIRED_COLUMNS = ("sample_id", "source", "class_id", "class_name", "cx", "cy", "w", "h")
+REQUIRED_COLUMNS = ("source", "class_id", "class_name", "cx", "cy", "w", "h")
 DEFAULT_MATCH_IOU = 0.5
 DEFAULT_BG_IOU = 0.1
 
@@ -104,6 +113,10 @@ class BoxRow:
     class_name: str
     box: tuple[float, float, float, float] | None
     confidence: float | None
+    path_img: Path | None = None
+    sha256: str = ""
+    phash: str = ""
+    bad_confidence: bool = False
 
 
 @dataclass(frozen=True)
@@ -113,7 +126,7 @@ class PredBox:
     row: BoxRow
     label: str
     box: tuple[float, float, float, float]
-    confidence: float
+    confidence: float | None
 
 
 @dataclass
@@ -265,6 +278,9 @@ def read_rows(path: Path) -> list[BoxRow]:
             raise ValueError(f"CSV is missing columns: {', '.join(missing)}")
         rows = []
         for line_no, raw in enumerate(reader, start=2):
+            path_img = (raw.get("path_img") or "").strip()
+            confidence_text = (raw.get("confidence") or "").strip()
+            confidence = parse_confidence(confidence_text)
             rows.append(
                 BoxRow(
                     line_no=line_no,
@@ -273,7 +289,11 @@ def read_rows(path: Path) -> list[BoxRow]:
                     class_id=(raw.get("class_id") or "").strip(),
                     class_name=(raw.get("class_name") or "").strip(),
                     box=parse_box(raw),
-                    confidence=parse_confidence(raw.get("confidence") or ""),
+                    confidence=confidence,
+                    path_img=csv_path.parent / path_img if path_img else None,
+                    sha256=normalize_hash(raw.get("sha256")),
+                    phash=normalize_hash(raw.get("phash")),
+                    bad_confidence=bool(confidence_text) and confidence is None,
                 )
             )
         return rows
@@ -334,6 +354,67 @@ def ensure_pred_field(dataset: fo.Dataset, pred_field: str, dry_run: bool) -> No
         dataset.add_sample_field(pred_field, fo.EmbeddedDocumentField, embedded_doc_type=fo.Detections)
 
 
+def resolve_sample_rows(dataset, rows, label_field, result):
+    """Resolve existing IDs first, then unique content hashes for remaining rows."""
+    present = load_labels(dataset, [row.sample_id for row in rows], label_field)
+    resolved = []
+
+    @lru_cache(maxsize=2)
+    def index(field_name):
+        matches = defaultdict(list)
+        if field_name in dataset.get_field_schema():
+            ids, values = dataset.values(["id", field_name])
+            for sample_id, value in zip(ids, values, strict=True):
+                if digest := normalize_hash(value):
+                    matches[digest].append(str(sample_id))
+        return matches
+
+    @lru_cache(maxsize=4096)
+    def image_hash(path, field_name):
+        compute = compute_sha256_hex if field_name == "sha256" else compute_phash_hex
+        return normalize_hash(compute(path))
+
+    for row in rows:
+        if row.sample_id in present:
+            resolved.append(row)
+            continue
+        detail = "sample is not in the dataset and no unique hash matched"
+        issue = "missing_sample" if SAMPLE_ID.fullmatch(row.sample_id) else "missing_key"
+        for field_name in ("sha256", "phash"):
+            digest = getattr(row, field_name)
+            if not digest and row.path_img is None:
+                continue
+            matches = index(field_name)
+            if not matches:
+                continue
+            if not digest:
+                try:
+                    digest = image_hash(row.path_img, field_name)
+                except (OSError, ValueError) as error:
+                    detail = f"could not compute {field_name}: {error}"
+                    continue
+            candidates = matches.get(digest, [])
+            if len(candidates) == 1:
+                resolved.append(replace(row, sample_id=candidates[0]))
+                break
+            if len(candidates) > 1:
+                issue = f"ambiguous_{field_name}"
+                detail = f"{field_name} matched {len(candidates)} samples"
+                break
+        else:
+            candidates = []
+        if len(candidates) != 1:
+            if issue == "missing_key":
+                result.missing_key += 1
+            else:
+                result.missing_sample += 1
+            record_issue(result, issue, row, detail)
+    fallback_ids = {row.sample_id for row in resolved}.difference(present)
+    if fallback_ids:
+        present.update(load_labels(dataset, sorted(fallback_ids), label_field))
+    return resolved, present
+
+
 def apply_rows(
     dataset: fo.Dataset,
     rows: list[BoxRow],
@@ -347,16 +428,13 @@ def apply_rows(
 ) -> WriteResult:
     """Match CSV predictions to current FiftyOne boxes and write evaluation tags."""
     result = WriteResult(csv_rows=len(rows))
-    sample_ids: list[str] = []
     preds_by_sample: dict[str, list[PredBox]] = defaultdict(list)
     eval_labels = set(class_map.values())
 
+    rows, present = resolve_sample_rows(dataset, rows, label_field, result)
     for row in rows:
-        if not row.sample_id or SAMPLE_ID.fullmatch(row.sample_id) is None:
-            result.missing_key += 1
-            record_issue(result, "missing_key", row, "sample_id is required")
+        if row.source == "no_boxes":
             continue
-        sample_ids.append(row.sample_id)
         if row.source == "gt":
             result.ignored_gt += 1
             continue
@@ -369,9 +447,9 @@ def apply_rows(
             result.skipped_geometry += 1
             record_issue(result, "bad_geometry", row, "csv box is invalid")
             continue
-        if row.confidence is None:
+        if row.bad_confidence:
             result.skipped_value += 1
-            record_issue(result, "bad_pred", row, "prediction confidence is missing")
+            record_issue(result, "bad_pred", row, "prediction confidence is invalid")
             continue
         label = resolve_label(row, class_map)
         if not label:
@@ -382,14 +460,7 @@ def apply_rows(
             PredBox(row=row, label=label, box=row.box, confidence=row.confidence)
         )
 
-    present = load_labels(dataset, sample_ids, label_field)
     csv_samples = set(present)
-    for sample_id in dict.fromkeys(sample_ids):
-        if sample_id not in present:
-            missing = [row for row in rows if row.sample_id == sample_id]
-            result.missing_sample += len(missing) if missing else 1
-            for row in missing:
-                record_issue(result, "missing_sample", row, "sample is not in the dataset")
 
     gt_updates: dict[str, fo.Detections] = {}
     pred_updates: dict[str, list[fo.Detection]] = {}
@@ -405,7 +476,10 @@ def apply_rows(
                 gt_items.append((index, name, yolo_center(getattr(detection, "bounding_box", None))))
             except ValueError:
                 continue
-        preds = sorted(preds_by_sample.get(sample_id, []), key=lambda item: item.confidence, reverse=True)
+        preds = sorted(
+            preds_by_sample.get(sample_id, []),
+            key=lambda item: (item.confidence is None, -(item.confidence or 0), item.row.line_no),
+        )
         pred_hit, gt_hit = match_predictions(preds, gt_items, iou_threshold)
         written: list[fo.Detection] = []
         for pred, matched in zip(preds, pred_hit, strict=True):
