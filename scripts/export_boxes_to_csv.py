@@ -1,4 +1,37 @@
-"""Export FiftyOne detection boxes, label tags, and attributes in one CSV."""
+r"""将 FiftyOne 检测框、框标签和属性导出为 CSV。
+
+筛选顺序：
+  1. --sample-tags 选图片，命中任意一个样本标签即可。
+  2. --labels 按原始框类别筛框。省略时允许所有类别。
+  3. --label-tags 按 label-tag 组合筛框。唯一命中才导出；
+     未命中和多重命中分别计数。省略时保留第 2 步选中的全部框。
+
+--out-dir 下生成三个同名前缀的文件：
+  <name>.csv          一框一行，只包含通过两层框筛选的结果。
+  <name>.samples.csv  一图一行，包含所有入选图片，也包括没有框、
+                      或所有框都被筛掉的图片，可供模型批量预标注。
+  <name>.json         记录完整筛选参数、属性范围、类别映射和统计。
+
+两份 CSV 用 sample_id 关联，path_img 相对于 CSV 所在目录。
+图片只出现在样本表，表示本次没有为它导出框。
+
+主表中的 cx,cy,w,h 是归一化中心坐标和宽高，img_w,img_h 是像素尺寸。
+label 是原始检测类别，tags 用 | 拼接并排除 pred_* 和 eval_*。
+label_tag 是命中的组合，class_id 按 --label-tags 的参数顺序从 0 编号。
+省略 --label-tags 时，label_tag 留空，class_id 按 --labels 顺序编号；
+也省略 --labels 时，按实际导出的类别名排序编号。
+--fields age:0-3 追加 attr_age_0 到 attr_age_3，值为 0/1，属性缺失时留空。
+
+默认文件名由数据集、样本标签、框类别和任务字段组成，省略取值范围。
+同名产物会导致导出停止，可用 --name 指定其他前缀。
+--dry-run 只预览配置和计数。导出操作只读取 FiftyOne 数据集。
+
+示例：
+  uv run python scripts/export_boxes_to_csv.py \
+    --dataset BBM08S_head --out-dir tmp/csv --sample-tags test_v302 \
+    --labels head --label-tags head-eye_open_0,head-eye_open_1 \
+    --fields age:0-3,eye_open:0-1 --dry-run
+"""
 
 from __future__ import annotations
 
@@ -39,7 +72,9 @@ def label_tags(value: str) -> list[str]:
 
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--out-dir", required=True, type=Path)
     parser.add_argument("--name", help="Override the output filename stem.")
