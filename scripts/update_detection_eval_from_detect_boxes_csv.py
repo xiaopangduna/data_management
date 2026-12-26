@@ -15,7 +15,10 @@
 - 同一张图内，同类预测框按置信度从高到低，和 ``--label-field`` 里当前
   真值框按 IoU 贪心匹配。默认 IoU 阈值为 0.5。未提供置信度的框
   排在有置信度的框之后，按 CSV 行号排序。
-- 配对成功的预测框和真值框打 ``eval_tp``，未配对真值框打 ``eval_fn``。
+- 配对成功的预测框打 ``eval_tp``，未配对真值框打 ``eval_fn``。
+  传入 ``--eval-suffix`` 时，真值框改为 ``eval_tp_<suffix>`` 和 ``eval_fn_<suffix>``，
+  只替换这一组后缀，其他模型留下的后缀标签保留，便于多个模型并存。
+  预测框上的标签不加后缀，因为它们写在各自的 ``--pred-field`` 里。
 - 未配对预测框按误检类型打 ``eval_fp_dup``、``eval_fp_loc`` 或 ``eval_fp_bg``。
   与同类真值 IoU 达到匹配阈值但真值已被占用为 ``eval_fp_dup``，
   IoU 达到 ``--bg-iou`` 但低于匹配阈值打 ``eval_fp_loc``，否则打 ``eval_fp_bg``。
@@ -231,6 +234,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Append this tag to every sample listed in the CSV.",
     )
     parser.add_argument(
+        "--eval-suffix",
+        default=None,
+        type=sample_tag,
+        help="Write eval_tp_<suffix> and eval_fn_<suffix> on ground-truth boxes. "
+        "Only this suffix is replaced. Omit to keep the unsuffixed tags.",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Print the plan and write the issue CSV without changing the dataset.",
@@ -415,6 +425,15 @@ def resolve_sample_rows(dataset, rows, label_field, result):
     return resolved, present
 
 
+def ground_truth_eval_tags(suffix: str | None) -> tuple[str, str, set[str]]:
+    """Return the TP tag, FN tag, and the ground-truth tags this run may replace."""
+    if not suffix:
+        return TP_TAG, FN_TAG, set(GT_EVAL_TAGS)
+    tp_tag = f"{TP_TAG}_{suffix}"
+    fn_tag = f"{FN_TAG}_{suffix}"
+    return tp_tag, fn_tag, {tp_tag, fn_tag}
+
+
 def apply_rows(
     dataset: fo.Dataset,
     rows: list[BoxRow],
@@ -425,11 +444,13 @@ def apply_rows(
     bg_iou_threshold: float,
     dry_run: bool,
     sample_tag_value: str | None,
+    eval_suffix: str | None = None,
 ) -> WriteResult:
     """Match CSV predictions to current FiftyOne boxes and write evaluation tags."""
     result = WriteResult(csv_rows=len(rows))
     preds_by_sample: dict[str, list[PredBox]] = defaultdict(list)
     eval_labels = set(class_map.values())
+    gt_tp_tag, gt_fn_tag, replaceable_gt_tags = ground_truth_eval_tags(eval_suffix)
 
     rows, present = resolve_sample_rows(dataset, rows, label_field, result)
     for row in rows:
@@ -513,11 +534,11 @@ def apply_rows(
         in_scope = {item[0] for item in gt_items}
         for index, detection in enumerate(detections):
             current = [str(item) for item in (detection.tags or [])]
-            kept = [tag for tag in current if tag not in GT_EVAL_TAGS]
+            kept = [tag for tag in current if tag not in replaceable_gt_tags]
             if index in in_scope:
-                kind = TP_TAG if index in matched_indexes else FN_TAG
+                kind = gt_tp_tag if index in matched_indexes else gt_fn_tag
                 desired = [*kept, kind]
-                if kind == TP_TAG:
+                if kind == gt_tp_tag:
                     result.tagged_tp += 1
                 else:
                     result.tagged_fn += 1
@@ -676,6 +697,8 @@ def print_report(args: argparse.Namespace, result: WriteResult, report: Path) ->
         "issues": len(result.issues),
         "csv_path": report,
     }
+    if args.eval_suffix:
+        values["eval_suffix"] = args.eval_suffix
     if args.sample_tag:
         values["sample_tag"] = args.sample_tag
         values["tagged_samples"] = result.tagged_samples
@@ -709,6 +732,7 @@ def run(args: argparse.Namespace, dataset: fo.Dataset | None = None) -> int:
         float(args.bg_iou),
         args.dry_run,
         args.sample_tag,
+        args.eval_suffix,
     )
     report = write_issues(args.dataset, result.issues)
     print_report(args, result, report)
