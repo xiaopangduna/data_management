@@ -1,3 +1,4 @@
+import csv
 import hashlib
 import importlib.util
 from pathlib import Path
@@ -19,7 +20,9 @@ def sha(data: bytes) -> str:
 
 def save_rgb(path: Path, color: tuple[int, int, int]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    Image.new("RGB", (8, 8), color=color).save(path)
+    image = Image.new("RGB", (8, 8), color=color)
+    image.paste(tuple(255 - c for c in color), (0, 0, 4, 8))
+    image.save(path)
     return path
 
 
@@ -678,3 +681,23 @@ def test_builtin_io_hashes_bytes_once_and_keeps_order(tmp_path):
     assert [row["status"] for row in rows] == ["new", "batch_near"]
     assert rows[1]["detail"] == str(first)
     assert seen == [(8, 8), (8, 8)]
+
+
+def test_uniform_color_threshold(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    images = tmp_path / "images"
+    images.mkdir()
+    image = Image.new("RGB", (120, 80), (0, 255, 20))
+    image.paste((255, 255, 255), (0, 0, 6, 80))
+    image.save(images / "green.png")
+    args = ["--images-dir", str(images), "--out-dir", "out", "--dry-run"]
+    report = tmp_path / "tmp/check_image_dupes_folder.csv"
+    assert check.main(args) == 0
+    with report.open() as handle:
+        row = next(csv.DictReader(handle))
+    assert row["status"] == "abnormal"
+    assert row["issue"] == "near_solid_color"
+    assert float(row["uniform_color_ratio"]) == 0.95
+    assert check.main([*args, "--uniform-color-threshold", "0.96"]) == 0
+    with report.open() as handle:
+        assert next(csv.DictReader(handle))["status"] == "new"

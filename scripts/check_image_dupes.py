@@ -6,8 +6,8 @@
 `phash` 匹配 FiftyOne 库；`--hamming-max` 将库内 pHash 匹配从完全
 相同放宽到距离不超过 N。
 不支持的扩展名记为 `non_image`，复制到 `--out-dir/non_image`。
-可解码但有 EXIF 旋转、扩展名与格式不符、为动画或尺寸为空的图片记为
-`abnormal`。报告写入 `tmp/`。正式运行会将 `new`、`corrupt`、
+可解码但有 EXIF 旋转、扩展名与格式不符、为动画、尺寸为空或近纯色的图片记为
+`abnormal`。近纯色阈值由 --uniform-color-threshold 设置（默认 0.95）。报告写入 `tmp/`。正式运行会将 `new`、`corrupt`、
 `abnormal` 和 `non_image` 复制到 `--out-dir`，损坏图片也会复制到
 `abnormal/`。加 `--save-dupes` 时还会复制 `exact_dup`、`near_dup`、
 `batch_dup` 和 `batch_near`。默认平铺并保留原文件名，同名时追加
@@ -57,6 +57,8 @@ from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
+import cv2
+import numpy as np
 from PIL import Image
 
 from data_management.media_hash import compute_phash_hex, compute_sha256_hex, phash_hex_from_image
@@ -107,6 +109,7 @@ DUP_STATUSES = frozenset(
     }
 )
 DEFAULT_WORKERS = min(8, os.cpu_count() or 1)
+DEFAULT_UNIFORM_THRESHOLD = 0.95
 PROBE_CHUNK = 256
 CSV_COLUMNS = (
     "status",
@@ -119,6 +122,7 @@ CSV_COLUMNS = (
     "canonical_sha256_name",
     "issue",
     "detail",
+    "uniform_color_ratio",
 )
 FOLDER_REPORT_NAME = "folder"
 
@@ -207,8 +211,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "copied unless --dry-run."
         ),
     )
+    parser.add_argument(
+        "--uniform-color-threshold", type=float, default=DEFAULT_UNIFORM_THRESHOLD,
+        help="Flag near-solid images at or above this RGB coverage (0, 1], default 0.95.",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Write CSV only; do not write media.")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if not 0 < args.uniform_color_threshold <= 1:
+        parser.error("--uniform-color-threshold must be in (0, 1]")
+    return args
 
 
 def list_images(root: Path, recursive: bool) -> list[Path]:
@@ -272,6 +283,7 @@ class Probe(NamedTuple):
     detail: str
     abnormal: str = ""
     abnormal_detail: str = ""
+    uniform_color_ratio: float | None = None
 
 
 def probe_with_callables(
@@ -279,6 +291,7 @@ def probe_with_callables(
     compute_sha256: Callable[[Path], str],
     compute_phash: Callable[[Path], str],
     need_phash: bool,
+    uniform_color_threshold: float = DEFAULT_UNIFORM_THRESHOLD,
 ) -> Probe:
     """Hash and validate one image using the injected callables."""
     sha256 = ""
@@ -293,13 +306,13 @@ def probe_with_callables(
         return Probe(path, sha256, "", issue, validate_error)
 
     try:
-        abnormal, abnormal_detail = inspect_image(path)
+        abnormal, abnormal_detail, ratio = inspect_image(path, uniform_color_threshold)
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
         message = str(error)
         issue = "truncated" if "truncated" in message.lower() else "decode_error"
         return Probe(path, sha256, "", issue, message)
     if abnormal:
-        return Probe(path, sha256, "", "", "", abnormal, abnormal_detail)
+        return Probe(path, sha256, "", "", "", abnormal, abnormal_detail, ratio)
 
     phash = ""
     if need_phash:
@@ -307,10 +320,13 @@ def probe_with_callables(
             phash = normalize_hash(compute_phash(path))
         except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
             return Probe(path, sha256, "", "phash_error", str(error))
-    return Probe(path, sha256, phash, "", "")
+    return Probe(path, sha256, phash, "", "", uniform_color_ratio=ratio)
 
 
-def probe_builtin(path: Path, phash_from_image: Callable | None, need_phash: bool) -> Probe:
+def probe_builtin(
+    path: Path, phash_from_image: Callable | None, need_phash: bool,
+    uniform_color_threshold: float = DEFAULT_UNIFORM_THRESHOLD,
+) -> Probe:
     """Read each file once, then hash and decode those bytes."""
     try:
         data = path.read_bytes()
@@ -324,9 +340,11 @@ def probe_builtin(path: Path, phash_from_image: Callable | None, need_phash: boo
     try:
         with Image.open(io.BytesIO(data)) as image:
             image.load()
-            abnormal, abnormal_detail = inspect_opened_image(path, image)
+            abnormal, abnormal_detail, ratio = inspect_opened_image(
+                path, image, uniform_color_threshold
+            )
             if abnormal:
-                return Probe(path, sha256, "", "", "", abnormal, abnormal_detail)
+                return Probe(path, sha256, "", "", "", abnormal, abnormal_detail, ratio)
             if need_phash:
                 assert phash_from_image is not None
                 try:
@@ -337,7 +355,7 @@ def probe_builtin(path: Path, phash_from_image: Callable | None, need_phash: boo
         message = str(error)
         issue = "truncated" if "truncated" in message.lower() else "decode_error"
         return Probe(path, sha256, "", issue, message)
-    return Probe(path, sha256, phash, "", "")
+    return Probe(path, sha256, phash, "", "", uniform_color_ratio=ratio)
 
 
 def iter_probes(
@@ -365,32 +383,48 @@ def validate_image(path: Path) -> str | None:
     return None
 
 
-def inspect_opened_image(path: Path, image: Image.Image) -> tuple[str, str]:
-    """Return ``(issue, detail)`` for a decoded image that should not be imported."""
+def uniform_color_ratio(image: Image.Image) -> float:
+    """Estimate the median RGB on a grid, then test every thumbnail pixel."""
+    rgb = image if image.mode == "RGB" else image.convert("RGB")
+    small = cv2.resize(np.asarray(rgb), (120, 80), interpolation=cv2.INTER_AREA)
+    samples = small[::4, ::4].reshape(-1, 3)
+    middle = len(samples) // 2
+    color = np.partition(samples, middle, axis=0)[middle].astype(int)
+    mask = cv2.inRange(small, tuple(map(int, color - 6)), tuple(map(int, color + 6)))
+    return cv2.countNonZero(mask) / mask.size
+
+
+def inspect_opened_image(
+    path: Path, image: Image.Image, threshold: float,
+) -> tuple[str, str, float | None]:
+    """Return ``(issue, detail, uniform_color_ratio)`` for a decoded image that should not be imported."""
     width, height = image.size
     if width <= 0 or height <= 0:
-        return "empty_size", f"{width}x{height}"
+        return "empty_size", f"{width}x{height}", None
     expected = SUFFIX_FORMAT.get(path.suffix.lower())
     if expected and image.format and image.format != expected:
-        return "format_mismatch", f"suffix={path.suffix.lower()} format={image.format}"
+        return "format_mismatch", f"suffix={path.suffix.lower()} format={image.format}", None
     frames = getattr(image, "n_frames", 1) or 1
     if frames > 1:
-        return "animated", str(frames)
+        return "animated", str(frames), None
     orientation = None
     try:
         orientation = image.getexif().get(EXIF_ORIENTATION)
     except (OSError, ValueError, AttributeError, SyntaxError):
         orientation = None
     if orientation not in (None, 1):
-        return "exif_orientation", str(orientation)
-    return "", ""
+        return "exif_orientation", str(orientation), None
+    ratio = uniform_color_ratio(image)
+    if ratio >= threshold:
+        return "near_solid_color", f"ratio={ratio:.6f}", ratio
+    return "", "", ratio
 
 
-def inspect_image(path: Path) -> tuple[str, str]:
+def inspect_image(path: Path, threshold: float) -> tuple[str, str, float | None]:
     """Open ``path`` and inspect it for import-blocking abnormalities."""
     with Image.open(path) as image:
         image.load()
-        return inspect_opened_image(path, image)
+        return inspect_opened_image(path, image, threshold)
 
 
 def build_hash_indexes(
@@ -464,6 +498,7 @@ def empty_row(
         "canonical_sha256_name": canonical_sha256_name,
         "issue": issue,
         "detail": detail,
+        "uniform_color_ratio": "",
     }
 
 
@@ -607,6 +642,7 @@ def hash_and_classify(
     workers: int = 1,
     builtin_io: bool = False,
     phash_from_image: Callable | None = None,
+    uniform_color_threshold: float = DEFAULT_UNIFORM_THRESHOLD,
 ) -> list[dict[str, str]]:
     """Validate, hash, detect batch dups, then optionally classify against the dataset.
 
@@ -631,6 +667,7 @@ def hash_and_classify(
             compute_phash=compute_phash,
             need_phash=need_phash,
         )
+    probe = partial(probe, uniform_color_threshold=uniform_color_threshold)
     logger.info("Hashing %d images with %d workers", len(images), worker_count if len(images) > 1 else 1)
     for index, probe_result in enumerate(iter_probes(images, probe, worker_count), 1):
         path = probe_result.path
@@ -708,6 +745,8 @@ def hash_and_classify(
                         phash_index=phash_index,
                     )
                 )
+        if probe_result.uniform_color_ratio is not None:
+            rows[-1]["uniform_color_ratio"] = f"{probe_result.uniform_color_ratio:.6f}"
         if index % 1000 == 0:
             logger.info("Hashed images %d/%d", index, len(images))
     return rows
@@ -848,6 +887,7 @@ def run(args: argparse.Namespace, fo=None, compute_sha256=None, compute_phash=No
         workers=args.workers,
         builtin_io=builtin_io,
         phash_from_image=phash_from_image,
+        uniform_color_threshold=args.uniform_color_threshold,
     )
     rows.extend(
         rows_for_non_images(
