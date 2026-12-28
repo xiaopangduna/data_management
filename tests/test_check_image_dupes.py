@@ -533,13 +533,16 @@ def test_folder_hamming_keeps_earliest_image(tmp_path):
     first = save_rgb(images_dir / "a.jpg", (255, 0, 0))
     second = save_rgb(images_dir / "b.jpg", (0, 255, 0))
     third = save_rgb(images_dir / "c.jpg", (0, 0, 255))
+    copy = images_dir / "d.jpg"
+    copy.write_bytes(second.read_bytes())
     table = {
         first: "0000000000000000",
         second: "0000000000000001",
         third: "0000000000000003",
+        copy: "0000000000000001",
     }
     rows = check.hash_and_classify(
-        [first, second, third],
+        [first, second, third, copy],
         {},
         {},
         out_dir,
@@ -549,11 +552,13 @@ def test_folder_hamming_keeps_earliest_image(tmp_path):
         match_dataset=False,
         hamming_max=1,
     )
-    assert [row["status"] for row in rows] == ["new", "batch_near", "new"]
+    assert [row["status"] for row in rows] == ["new", "batch_near", "new", "batch_dup"]
     assert rows[1]["issue"] == "batch_near"
     assert rows[1]["detail"] == str(first)
     assert rows[1]["out_filepath"].endswith("batch_near/b.jpg")
     assert rows[2]["status"] == "new"
+    # A near duplicate still anchors later byte-for-byte matches.
+    assert rows[3]["detail"] == str(second)
 
 
 def test_folder_hamming_off_does_not_hash(tmp_path):

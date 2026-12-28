@@ -44,86 +44,27 @@
 from __future__ import annotations
 
 import argparse
-import csv
-import hashlib
-import io
 import logging
 import os
-import re
-from collections import defaultdict
-from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
-from functools import partial
+from collections import Counter
 from pathlib import Path
-from typing import NamedTuple
 
-import cv2
-import numpy as np
-from PIL import Image
-
+from data_management.image_dupes.classify import (
+    CheckOptions, DatasetIndex, build_hash_indexes as build_hash_indexes,
+    classify_image as classify_image, classify_images, load_dataset_index,
+)
+from data_management.image_dupes.output import (
+    REPORT_STATUSES, destination_for as destination_for, empty_row as empty_row,
+    plan_materialize, rows_for_non_images, write_report,
+)
+from data_management.image_dupes.probe import DEFAULT_UNIFORM_THRESHOLD, probe_files, scan_files
 from data_management.media_hash import compute_phash_hex, compute_sha256_hex, phash_hex_from_image
-from data_management.utils.files import apply_materialize, list_files, next_available_path
-from data_management.utils.phash import PHASH_BITS, PhashIndex, normalize_hash
+from data_management.utils.files import apply_materialize
+from data_management.utils.phash import PHASH_BITS, PhashIndex
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_SUFFIXES = (".bmp", ".gif", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp")
-IMAGE_SUFFIXES = frozenset(DEFAULT_SUFFIXES)
-STATUS_NEW = "new"
-STATUS_EXACT = "exact_dup"
-STATUS_NEAR = "near_dup"
-STATUS_BATCH = "batch_dup"
-STATUS_BATCH_NEAR = "batch_near"
-STATUS_CORRUPT = "corrupt"
-STATUS_ABNORMAL = "abnormal"
-STATUS_NON_IMAGE = "non_image"
-ALL_STATUSES = frozenset(
-    {
-        STATUS_NEW,
-        STATUS_EXACT,
-        STATUS_NEAR,
-        STATUS_BATCH,
-        STATUS_BATCH_NEAR,
-        STATUS_CORRUPT,
-        STATUS_ABNORMAL,
-        STATUS_NON_IMAGE,
-    }
-)
-EXIF_ORIENTATION = 274
-SUFFIX_FORMAT = {
-    ".bmp": "BMP",
-    ".gif": "GIF",
-    ".jpeg": "JPEG",
-    ".jpg": "JPEG",
-    ".png": "PNG",
-    ".tif": "TIFF",
-    ".tiff": "TIFF",
-    ".webp": "WEBP",
-}
-DUP_STATUSES = frozenset(
-    {
-        STATUS_EXACT,
-        STATUS_NEAR,
-        STATUS_BATCH,
-        STATUS_BATCH_NEAR,
-    }
-)
 DEFAULT_WORKERS = min(8, os.cpu_count() or 1)
-DEFAULT_UNIFORM_THRESHOLD = 0.95
-PROBE_CHUNK = 256
-CSV_COLUMNS = (
-    "status",
-    "filepath",
-    "sha256",
-    "phash",
-    "sample_ids",
-    "sample_filepaths",
-    "out_filepath",
-    "canonical_sha256_name",
-    "issue",
-    "detail",
-    "uniform_color_ratio",
-)
 FOLDER_REPORT_NAME = "folder"
 
 
@@ -222,409 +163,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
+# Compatibility entry points for callers importing the script directly.
 def list_images(root: Path, recursive: bool) -> list[Path]:
-    return [path for path in list_files(root, recursive) if path.suffix.lower() in IMAGE_SUFFIXES]
+    return scan_files(root, recursive)[0]
 
 
 def list_non_images(root: Path, recursive: bool) -> list[Path]:
-    """Return files whose suffix is not a supported image type."""
-    return [
-        path
-        for path in list_files(root, recursive)
-        if path.suffix.lower() not in IMAGE_SUFFIXES
-    ]
-
-
-def rows_for_non_images(
-    paths: list[Path],
-    out_dir: Path,
-    compute_sha256: Callable[[Path], str],
-    *,
-    rename_by_hash: bool,
-) -> list[dict[str, str]]:
-    """CSV rows for files that are not supported images. Copied to ``non_image/``."""
-    rows: list[dict[str, str]] = []
-    for path in paths:
-        suffix = path.suffix.lower()
-        sha256 = ""
-        try:
-            sha256 = normalize_hash(compute_sha256(path))
-        except OSError:
-            sha256 = ""
-        canonical = hash_filename(sha256, path) if sha256 else ""
-        out_path = destination_for(
-            out_dir,
-            path,
-            STATUS_NON_IMAGE,
-            rename_by_hash=rename_by_hash,
-            sha256=sha256,
-        )
-        rows.append(
-            empty_row(
-                path,
-                status=STATUS_NON_IMAGE,
-                sha256=sha256,
-                out_filepath=str(out_path),
-                canonical_sha256_name=canonical,
-                issue="not_image",
-                detail=suffix or "no_suffix",
-            )
-        )
-    return rows
-
-
-class Probe(NamedTuple):
-    """Hashes for one image, or a corrupt/abnormal outcome before classification."""
-
-    path: Path
-    sha256: str
-    phash: str
-    issue: str
-    detail: str
-    abnormal: str = ""
-    abnormal_detail: str = ""
-    uniform_color_ratio: float | None = None
-
-
-def probe_with_callables(
-    path: Path,
-    compute_sha256: Callable[[Path], str],
-    compute_phash: Callable[[Path], str],
-    need_phash: bool,
-    uniform_color_threshold: float = DEFAULT_UNIFORM_THRESHOLD,
-) -> Probe:
-    """Hash and validate one image using the injected callables."""
-    sha256 = ""
-    try:
-        sha256 = normalize_hash(compute_sha256(path))
-    except OSError as error:
-        return Probe(path, "", "", "read_error", str(error))
-
-    validate_error = validate_image(path)
-    if validate_error is not None:
-        issue = "truncated" if "truncated" in validate_error.lower() else "decode_error"
-        return Probe(path, sha256, "", issue, validate_error)
-
-    try:
-        abnormal, abnormal_detail, ratio = inspect_image(path, uniform_color_threshold)
-    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
-        message = str(error)
-        issue = "truncated" if "truncated" in message.lower() else "decode_error"
-        return Probe(path, sha256, "", issue, message)
-    if abnormal:
-        return Probe(path, sha256, "", "", "", abnormal, abnormal_detail, ratio)
-
-    phash = ""
-    if need_phash:
-        try:
-            phash = normalize_hash(compute_phash(path))
-        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
-            return Probe(path, sha256, "", "phash_error", str(error))
-    return Probe(path, sha256, phash, "", "", uniform_color_ratio=ratio)
-
-
-def probe_builtin(
-    path: Path, phash_from_image: Callable | None, need_phash: bool,
-    uniform_color_threshold: float = DEFAULT_UNIFORM_THRESHOLD,
-) -> Probe:
-    """Read each file once, then hash and decode those bytes."""
-    try:
-        data = path.read_bytes()
-    except OSError as error:
-        return Probe(path, "", "", "read_error", str(error))
-
-    sha256 = hashlib.sha256(data).hexdigest()
-    if need_phash and phash_from_image is None:
-        raise ValueError("pHash is required but phash_from_image is missing")
-    phash = ""
-    try:
-        with Image.open(io.BytesIO(data)) as image:
-            image.load()
-            abnormal, abnormal_detail, ratio = inspect_opened_image(
-                path, image, uniform_color_threshold
-            )
-            if abnormal:
-                return Probe(path, sha256, "", "", "", abnormal, abnormal_detail, ratio)
-            if need_phash:
-                assert phash_from_image is not None
-                try:
-                    phash = normalize_hash(phash_from_image(image))
-                except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
-                    return Probe(path, sha256, "", "phash_error", str(error))
-    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
-        message = str(error)
-        issue = "truncated" if "truncated" in message.lower() else "decode_error"
-        return Probe(path, sha256, "", issue, message)
-    return Probe(path, sha256, phash, "", "", uniform_color_ratio=ratio)
-
-
-def iter_probes(
-    images: list[Path],
-    probe: Callable[[Path], Probe],
-    workers: int,
-) -> Iterator[Probe]:
-    """Yield probes in input order. Workers > 1 only parallelize the probe."""
-    if workers <= 1 or len(images) <= 1:
-        for path in images:
-            yield probe(path)
-        return
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        for start in range(0, len(images), PROBE_CHUNK):
-            yield from pool.map(probe, images[start : start + PROBE_CHUNK])
-
-
-def validate_image(path: Path) -> str | None:
-    """Return an error string when the image cannot fully decode, else None."""
-    try:
-        with Image.open(path) as image:
-            image.load()
-    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
-        return str(error)
-    return None
-
-
-def uniform_color_ratio(image: Image.Image) -> float:
-    """Estimate the median RGB on a grid, then test every thumbnail pixel."""
-    rgb = image if image.mode == "RGB" else image.convert("RGB")
-    small = cv2.resize(np.asarray(rgb), (120, 80), interpolation=cv2.INTER_AREA)
-    samples = small[::4, ::4].reshape(-1, 3)
-    middle = len(samples) // 2
-    color = np.partition(samples, middle, axis=0)[middle].astype(int)
-    mask = cv2.inRange(small, tuple(map(int, color - 6)), tuple(map(int, color + 6)))
-    return cv2.countNonZero(mask) / mask.size
-
-
-def inspect_opened_image(
-    path: Path, image: Image.Image, threshold: float,
-) -> tuple[str, str, float | None]:
-    """Return ``(issue, detail, uniform_color_ratio)`` for a decoded image that should not be imported."""
-    width, height = image.size
-    if width <= 0 or height <= 0:
-        return "empty_size", f"{width}x{height}", None
-    expected = SUFFIX_FORMAT.get(path.suffix.lower())
-    if expected and image.format and image.format != expected:
-        return "format_mismatch", f"suffix={path.suffix.lower()} format={image.format}", None
-    frames = getattr(image, "n_frames", 1) or 1
-    if frames > 1:
-        return "animated", str(frames), None
-    orientation = None
-    try:
-        orientation = image.getexif().get(EXIF_ORIENTATION)
-    except (OSError, ValueError, AttributeError, SyntaxError):
-        orientation = None
-    if orientation not in (None, 1):
-        return "exif_orientation", str(orientation), None
-    ratio = uniform_color_ratio(image)
-    if ratio >= threshold:
-        return "near_solid_color", f"ratio={ratio:.6f}", ratio
-    return "", "", ratio
-
-
-def inspect_image(path: Path, threshold: float) -> tuple[str, str, float | None]:
-    """Open ``path`` and inspect it for import-blocking abnormalities."""
-    with Image.open(path) as image:
-        image.load()
-        return inspect_opened_image(path, image, threshold)
-
-
-def build_hash_indexes(
-    ids: list[object],
-    sha256s: list[object],
-    phashes: list[object],
-    filepaths: list[object],
-) -> tuple[dict[str, list[tuple[str, str]]], dict[str, list[tuple[str, str]]], int, int]:
-    """Return sha256/phash indexes and counts of samples missing each field."""
-    by_sha: dict[str, list[tuple[str, str]]] = defaultdict(list)
-    by_phash: dict[str, list[tuple[str, str]]] = defaultdict(list)
-    missing_sha256 = 0
-    missing_phash = 0
-    for sample_id, digest, phash, filepath in zip(ids, sha256s, phashes, filepaths, strict=True):
-        sid = str(sample_id)
-        path = str(filepath or "")
-        sha = normalize_hash(digest)
-        pha = normalize_hash(phash)
-        if not sha:
-            missing_sha256 += 1
-        else:
-            by_sha[sha].append((sid, path))
-        if not pha:
-            missing_phash += 1
-        else:
-            by_phash[pha].append((sid, path))
-    return by_sha, by_phash, missing_sha256, missing_phash
-
-
-def hash_filename(sha256: str, path: Path) -> str:
-    """Return ``{sha256}{lowercase-ext}``."""
-    return f"{sha256}{path.suffix.lower()}"
-
-
-def destination_for(
-    out_dir: Path,
-    path: Path,
-    status: str,
-    *,
-    rename_by_hash: bool,
-    sha256: str,
-) -> Path:
-    """Place under ``out-dir/<status>/`` as a flat file (hash name when enabled)."""
-    status_root = out_dir / status
-    if rename_by_hash and sha256:
-        return status_root / hash_filename(sha256, path)
-    return status_root / path.name
-
-
-def empty_row(
-    path: Path,
-    *,
-    status: str,
-    sha256: str = "",
-    phash: str = "",
-    out_filepath: str = "",
-    canonical_sha256_name: str = "",
-    issue: str = "",
-    detail: str = "",
-    sample_ids: str = "",
-    sample_filepaths: str = "",
-) -> dict[str, str]:
-    return {
-        "status": status,
-        "filepath": str(path),
-        "sha256": sha256,
-        "phash": phash,
-        "sample_ids": sample_ids,
-        "sample_filepaths": sample_filepaths,
-        "out_filepath": out_filepath,
-        "canonical_sha256_name": canonical_sha256_name,
-        "issue": issue,
-        "detail": detail,
-        "uniform_color_ratio": "",
-    }
-
-
-def classify_against_dataset(
-    sha256: str,
-    phash: str,
-    by_sha: dict[str, list[tuple[str, str]]],
-    by_phash: dict[str, list[tuple[str, str]]],
-    *,
-    match_dataset: bool,
-    phash_index: PhashIndex | None = None,
-) -> tuple[str, list[tuple[str, str]], str]:
-    """Return status, hits, and detail for dataset matching."""
-    if not match_dataset:
-        return STATUS_NEW, [], ""
-    exact_hits = by_sha.get(sha256, [])
-    if exact_hits:
-        detail = "ambiguous_sha256" if len(exact_hits) > 1 else ""
-        return STATUS_EXACT, exact_hits, detail
-    if phash:
-        if phash_index is not None:
-            near_hits = phash_index.hits(phash)
-        else:
-            near_hits = by_phash.get(phash, [])
-        if near_hits:
-            detail = "ambiguous_phash" if len(near_hits) > 1 else ""
-            return STATUS_NEAR, near_hits, detail
-    return STATUS_NEW, [], ""
-
-
-def classify_image(
-    path: Path,
-    sha256: str,
-    phash: str,
-    by_sha: dict[str, list[tuple[str, str]]],
-    by_phash: dict[str, list[tuple[str, str]]],
-    out_dir: Path,
-    *,
-    rename_by_hash: bool,
-    match_dataset: bool,
-    phash_index: PhashIndex | None = None,
-) -> dict[str, str]:
-    """Classify one validated image against the dataset indexes."""
-    status, hits, detail = classify_against_dataset(
-        sha256,
-        phash,
-        by_sha,
-        by_phash,
-        match_dataset=match_dataset,
-        phash_index=phash_index,
-    )
-    canonical = hash_filename(sha256, path) if sha256 else ""
-    out_path = destination_for(
-        out_dir, path, status, rename_by_hash=rename_by_hash, sha256=sha256
-    )
-    return empty_row(
-        path,
-        status=status,
-        sha256=sha256,
-        phash=phash,
-        sample_ids=",".join(item[0] for item in hits),
-        sample_filepaths=",".join(item[1] for item in hits),
-        out_filepath=str(out_path),
-        canonical_sha256_name=canonical,
-        issue=detail if detail in {"ambiguous_sha256", "ambiguous_phash"} else "",
-        detail=detail,
-    )
-
-
-def row_for_abnormal(
-    probe: Probe,
-    out_dir: Path,
-    *,
-    rename_by_hash: bool,
-) -> dict[str, str]:
-    """Build the abnormal CSV row for a decoded image that should be reviewed."""
-    canonical = hash_filename(probe.sha256, probe.path) if probe.sha256 else ""
-    out_path = destination_for(
-        out_dir,
-        probe.path,
-        STATUS_ABNORMAL,
-        rename_by_hash=rename_by_hash,
-        sha256=probe.sha256,
-    )
-    return empty_row(
-        probe.path,
-        status=STATUS_ABNORMAL,
-        sha256=probe.sha256,
-        out_filepath=str(out_path),
-        canonical_sha256_name=canonical,
-        issue=probe.abnormal,
-        detail=probe.abnormal_detail,
-    )
-
-
-def row_for_probe_issue(
-    probe: Probe,
-    out_dir: Path,
-    *,
-    rename_by_hash: bool,
-) -> dict[str, str]:
-    """Build the corrupt CSV row for a failed probe."""
-    if probe.issue == "read_error":
-        return empty_row(
-            probe.path,
-            status=STATUS_CORRUPT,
-            issue="read_error",
-            detail=probe.detail,
-        )
-    canonical = hash_filename(probe.sha256, probe.path) if probe.sha256 else ""
-    out_path = destination_for(
-        out_dir,
-        probe.path,
-        STATUS_CORRUPT,
-        rename_by_hash=rename_by_hash,
-        sha256=probe.sha256,
-    )
-    return empty_row(
-        probe.path,
-        status=STATUS_CORRUPT,
-        sha256=probe.sha256,
-        out_filepath=str(out_path),
-        canonical_sha256_name=canonical,
-        issue=probe.issue,
-        detail=probe.detail,
-    )
+    return scan_files(root, recursive)[1]
 
 
 def hash_and_classify(
@@ -644,181 +189,16 @@ def hash_and_classify(
     phash_from_image: Callable | None = None,
     uniform_color_threshold: float = DEFAULT_UNIFORM_THRESHOLD,
 ) -> list[dict[str, str]]:
-    """Validate, hash, detect batch dups, then optionally classify against the dataset.
-
-    Reading, SHA-256, and decode run on ``workers`` threads. Classification stays
-    on the calling thread in the given image order. When ``hamming_max`` is set,
-    images are walked in that order. After an exact sha256 duplicate is removed,
-    a later image whose pHash is within that distance of an already kept image is
-    ``batch_near``. The kept image is the earliest one, not a connected-component
-    representative. ``builtin_io`` reads each file once and hashes those bytes.
-    """
-    rows: list[dict[str, str]] = []
-    seen_sha256: dict[str, Path] = {}
-    keeper_index = PhashIndex(hamming_max) if hamming_max is not None else None
-    need_phash = match_dataset or hamming_max is not None
-    worker_count = max(1, workers)
-    if builtin_io:
-        probe = partial(probe_builtin, phash_from_image=phash_from_image, need_phash=need_phash)
-    else:
-        probe = partial(
-            probe_with_callables,
-            compute_sha256=compute_sha256,
-            compute_phash=compute_phash,
-            need_phash=need_phash,
-        )
-    probe = partial(probe, uniform_color_threshold=uniform_color_threshold)
-    logger.info("Hashing %d images with %d workers", len(images), worker_count if len(images) > 1 else 1)
-    for index, probe_result in enumerate(iter_probes(images, probe, worker_count), 1):
-        path = probe_result.path
-        sha256 = probe_result.sha256
-        phash = probe_result.phash
-        if probe_result.issue:
-            rows.append(
-                row_for_probe_issue(probe_result, out_dir, rename_by_hash=rename_by_hash)
-            )
-        elif probe_result.abnormal:
-            rows.append(
-                row_for_abnormal(probe_result, out_dir, rename_by_hash=rename_by_hash)
-            )
-        elif sha256 in seen_sha256:
-            first = seen_sha256[sha256]
-            canonical = hash_filename(sha256, path)
-            out_path = destination_for(
-                out_dir,
-                path,
-                STATUS_BATCH,
-                rename_by_hash=rename_by_hash,
-                sha256=sha256,
-            )
-            rows.append(
-                empty_row(
-                    path,
-                    status=STATUS_BATCH,
-                    sha256=sha256,
-                    phash=phash,
-                    out_filepath=str(out_path),
-                    canonical_sha256_name=canonical,
-                    issue="batch_dup",
-                    detail=str(first),
-                )
-            )
-        else:
-            seen_sha256[sha256] = path
-            keeper = None
-            if keeper_index is not None and phash:
-                keeper = keeper_index.nearest(phash)
-            if isinstance(keeper, str) and keeper:
-                canonical = hash_filename(sha256, path)
-                out_path = destination_for(
-                    out_dir,
-                    path,
-                    STATUS_BATCH_NEAR,
-                    rename_by_hash=rename_by_hash,
-                    sha256=sha256,
-                )
-                rows.append(
-                    empty_row(
-                        path,
-                        status=STATUS_BATCH_NEAR,
-                        sha256=sha256,
-                        phash=phash,
-                        out_filepath=str(out_path),
-                        canonical_sha256_name=canonical,
-                        issue="batch_near",
-                        detail=keeper,
-                    )
-                )
-            else:
-                if keeper_index is not None and phash:
-                    keeper_index.add(phash, str(path))
-                rows.append(
-                    classify_image(
-                        path,
-                        sha256,
-                        phash,
-                        by_sha,
-                        by_phash,
-                        out_dir,
-                        rename_by_hash=rename_by_hash,
-                        match_dataset=match_dataset,
-                        phash_index=phash_index,
-                    )
-                )
-        if probe_result.uniform_color_ratio is not None:
-            rows[-1]["uniform_color_ratio"] = f"{probe_result.uniform_color_ratio:.6f}"
-        if index % 1000 == 0:
-            logger.info("Hashed images %d/%d", index, len(images))
-    return rows
-
-
-def plan_materialize(
-    rows: list[dict[str, str]],
-    *,
-    save_dupes: bool = False,
-    out_dir: Path | None = None,
-    resolve_collisions: bool = False,
-) -> tuple[list[tuple[Path, Path]], list[dict[str, str]], int, int]:
-    """Mark dest collisions on rows; return copies still to write.
-
-    Duplicate statuses stay in the CSV with their planned ``out_filepath`` and
-    are left off the copy list unless ``save_dupes`` is set. Corrupt files are
-    also queued for ``out_dir/abnormal`` when ``out_dir`` is set. Returns
-    ``(to_write, rows, skipped_dest, skipped_dupes)``.
-    """
-    to_write: list[tuple[Path, Path]] = []
-    reserved: set[Path] = set()
-    skipped_dest = 0
-    skipped_dupes = 0
-    for row in rows:
-        if row["status"] not in ALL_STATUSES or not row["out_filepath"]:
-            continue
-        if not save_dupes and row["status"] in DUP_STATUSES:
-            skipped_dupes += 1
-            continue
-        source = Path(row["filepath"])
-        dest = Path(row["out_filepath"])
-        original_name = dest.name
-        if resolve_collisions:
-            dest = next_available_path(dest, reserved)
-            row["out_filepath"] = str(dest)
-        dest_taken = dest in reserved or dest.exists() or dest.is_symlink()
-        if dest_taken:
-            detail = row["detail"]
-            row["detail"] = f"{detail};dest_exists" if detail else "dest_exists"
-            if row["issue"]:
-                row["issue"] = f"{row['issue']};dest_exists"
-            else:
-                row["issue"] = "dest_exists"
-            skipped_dest += 1
-        else:
-            to_write.append((source, dest))
-            reserved.add(dest)
-        if row["status"] == STATUS_CORRUPT and out_dir is not None:
-            abnormal_dest = out_dir / STATUS_ABNORMAL / original_name
-            if resolve_collisions:
-                abnormal_dest = next_available_path(abnormal_dest, reserved)
-            if abnormal_dest in reserved or abnormal_dest.exists() or abnormal_dest.is_symlink():
-                skipped_dest += 1
-            else:
-                to_write.append((source, abnormal_dest))
-                reserved.add(abnormal_dest)
-    return to_write, rows, skipped_dest, skipped_dupes
-
-
-def write_report(dataset_name: str, rows: list[dict[str, str]]) -> Path:
-    safe_name = re.sub(r"[^\w.-]", "_", dataset_name)
-    output = Path.cwd() / "tmp" / f"check_image_dupes_{safe_name}.csv"
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with output.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=CSV_COLUMNS)
-        writer.writeheader()
-        writer.writerows(rows)
-    return output
-
-
-def count_status(rows: list[dict[str, str]], status: str) -> int:
-    return sum(1 for row in rows if row["status"] == status)
+    dataset = DatasetIndex(by_sha, by_phash, phash_index=phash_index) if match_dataset else None
+    options = CheckOptions(out_dir, rename_by_hash, hamming_max)
+    probes = probe_files(
+        images, workers=workers, need_phash=match_dataset or hamming_max is not None,
+        threshold=uniform_color_threshold,
+        compute_sha256=None if builtin_io else compute_sha256,
+        compute_phash=None if builtin_io else compute_phash,
+        phash_from_image=phash_from_image if builtin_io else None,
+    )
+    return classify_images(probes, options, dataset, len(images))
 
 
 def run(args: argparse.Namespace, fo=None, compute_sha256=None, compute_phash=None) -> int:
@@ -829,81 +209,32 @@ def run(args: argparse.Namespace, fo=None, compute_sha256=None, compute_phash=No
     if out_dir.exists() and not out_dir.is_dir():
         raise ValueError(f"out-dir is not a directory: {out_dir}")
 
-    match_dataset = bool(args.dataset)
-    missing_sha256 = 0
-    missing_phash = 0
-    by_sha: dict[str, list[tuple[str, str]]] = {}
-    by_phash: dict[str, list[tuple[str, str]]] = {}
-
-    if match_dataset:
-        if fo is None:
-            raise ValueError("FiftyOne is required when --dataset is set")
-        if not fo.dataset_exists(args.dataset):
-            raise ValueError(f"Dataset does not exist: {args.dataset}")
-        dataset = fo.load_dataset(args.dataset)
-        schema = dataset.get_field_schema()
-        if "sha256" not in schema or "phash" not in schema:
-            raise ValueError("Dataset missing sha256/phash; import with scripts/import_images.py")
-        ids, sha256s, phashes, filepaths = dataset.values(
-            ["id", "sha256", "phash", "filepath"]
-        )
-        by_sha, by_phash, missing_sha256, missing_phash = build_hash_indexes(
-            ids, sha256s, phashes, filepaths
-        )
-
-    dataset_phash_index = None
-    if match_dataset and args.hamming_max is not None and args.hamming_max > 0:
-        dataset_phash_index = PhashIndex(args.hamming_max)
-        for digest, samples in by_phash.items():
-            for sample in samples:
-                dataset_phash_index.add(digest, sample)
-
-    need_phash = match_dataset or args.hamming_max is not None
-    sha_was_default = compute_sha256 is None
-    phash_was_default = compute_phash is None
-    phash_from_image = None
+    dataset = load_dataset_index(fo, args.dataset, args.hamming_max)
+    options = CheckOptions(out_dir, args.rename_by_hash, args.hamming_max)
+    images, non_images = scan_files(images_dir, args.recursive)
+    need_phash = dataset is not None or args.hamming_max is not None
+    builtin = compute_sha256 is None and (not need_phash or compute_phash is None)
     if compute_sha256 is None:
         compute_sha256 = compute_sha256_hex
-    if need_phash and compute_phash is None:
-        compute_phash = compute_phash_hex
-        phash_from_image = phash_hex_from_image
     if compute_phash is None:
-        compute_phash = lambda _path: ""
-    builtin_io = sha_was_default and (not need_phash or phash_was_default)
-
-    images = list_images(images_dir, args.recursive)
-    non_images = list_non_images(images_dir, args.recursive)
-    rows = hash_and_classify(
-        images,
-        by_sha,
-        by_phash,
-        out_dir,
-        compute_sha256,
-        compute_phash,
-        rename_by_hash=args.rename_by_hash,
-        match_dataset=match_dataset,
-        hamming_max=args.hamming_max,
-        phash_index=dataset_phash_index,
-        workers=args.workers,
-        builtin_io=builtin_io,
-        phash_from_image=phash_from_image,
-        uniform_color_threshold=args.uniform_color_threshold,
+        compute_phash = compute_phash_hex
+    probes = probe_files(
+        images, workers=args.workers, need_phash=need_phash,
+        threshold=args.uniform_color_threshold,
+        compute_sha256=None if builtin else compute_sha256,
+        compute_phash=None if builtin else compute_phash,
+        phash_from_image=phash_hex_from_image,
     )
-    rows.extend(
-        rows_for_non_images(
-            non_images,
-            out_dir,
-            compute_sha256,
-            rename_by_hash=args.rename_by_hash,
-        )
-    )
+    rows = classify_images(probes, options, dataset, len(images))
+    rows.extend(rows_for_non_images(
+        non_images, out_dir, compute_sha256, rename_by_hash=args.rename_by_hash,
+    ))
     to_write, rows, skipped_dest, skipped_dupes = plan_materialize(
         rows, save_dupes=args.save_dupes, out_dir=out_dir,
         resolve_collisions=not args.rename_by_hash,
     )
-    report_name = args.dataset if match_dataset else FOLDER_REPORT_NAME
-    report = write_report(report_name, rows)
-
+    report = write_report(args.dataset or FOLDER_REPORT_NAME, rows)
+    counts = Counter(row["status"] for row in rows)
     print(f"mode={'dry-run' if args.dry_run else 'write'}")
     print(f"dataset={args.dataset or 'none'}")
     print(f"hamming_max={'off' if args.hamming_max is None else args.hamming_max}")
@@ -911,16 +242,11 @@ def run(args: argparse.Namespace, fo=None, compute_sha256=None, compute_phash=No
     print(f"workers={args.workers}")
     print(f"scanned={len(images)}")
     print(f"non_image={len(non_images)}")
-    print(f"new={count_status(rows, STATUS_NEW)}")
-    print(f"exact_dup={count_status(rows, STATUS_EXACT)}")
-    print(f"near_dup={count_status(rows, STATUS_NEAR)}")
-    print(f"batch_dup={count_status(rows, STATUS_BATCH)}")
-    print(f"batch_near={count_status(rows, STATUS_BATCH_NEAR)}")
-    print(f"corrupt={count_status(rows, STATUS_CORRUPT)}")
-    print(f"abnormal={count_status(rows, STATUS_ABNORMAL)}")
-    if match_dataset:
-        print(f"missing_sha256={missing_sha256}")
-        print(f"missing_phash={missing_phash}")
+    for status in REPORT_STATUSES:
+        print(f"{status}={counts[status]}")
+    if dataset is not None:
+        print(f"missing_sha256={dataset.missing_sha256}")
+        print(f"missing_phash={dataset.missing_phash}")
     print(f"planned_writes={len(to_write)}")
     print(f"skipped_dest_exists={skipped_dest}")
     print(f"skipped_dup_copies={skipped_dupes}")
