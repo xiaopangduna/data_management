@@ -1,7 +1,9 @@
 """Move existing FiftyOne boxes using matched boxes from another detection field.
 
 All requested sample tags must be present. Match same-label boxes one-to-one,
-highest IoU first. Preview is the default. Pass --apply to write coordinates.
+highest IoU first. ``--source-tags`` keeps only source boxes that carry every
+listed label tag, for example ``eval_tp``. Preview is the default. Pass
+``--apply`` to write coordinates.
 """
 
 from __future__ import annotations
@@ -36,6 +38,12 @@ def parse_args(argv=None):
     parser.add_argument("--target-field", default="ground_truth")
     parser.add_argument("--sample-tags", required=True, type=names)
     parser.add_argument("--labels", required=True, type=names)
+    parser.add_argument(
+        "--source-tags",
+        type=names,
+        default=[],
+        help="Use only source boxes that contain every listed label tag.",
+    )
     parser.add_argument("--mode", choices=["move"], default="move")
     parser.add_argument("--match-iou", type=float, default=0.5)
     parser.add_argument("--report", type=Path, default=Path("tmp/update_ground_truth_from_detections.csv"))
@@ -50,8 +58,9 @@ def parse_args(argv=None):
     return args
 
 
-def plan_sample(sample_id, source, target, labels, threshold):
+def plan_sample(sample_id, source, target, labels, threshold, source_tags=()):
     """Return report rows and coordinate-only updates for one sample."""
+    required_tags = set(source_tags)
     rows = []
     updates = []
 
@@ -72,6 +81,8 @@ def plan_sample(sample_id, source, target, labels, threshold):
         for detection in getattr(container, "detections", None) or []:
             if detection.label not in labels:
                 continue
+            if side == "source" and required_tags and not required_tags.issubset(detection.tags or []):
+                continue
             box = parse_box(detection.bounding_box)
             item = (str(detection.id or ""), detection.label, box)
             if not item[0] or box is None or min(box[2:]) <= 0:
@@ -82,7 +93,11 @@ def plan_sample(sample_id, source, target, labels, threshold):
 
     if source is None:
         report("missing_source")
-    elif not source.detections:
+    elif not any(
+        detection.label in labels
+        and (not required_tags or required_tags.issubset(detection.tags or []))
+        for detection in source.detections or []
+    ):
         report("empty_source")
     incoming = boxes(source, "source")
     existing = boxes(target, "target")
@@ -131,7 +146,12 @@ def run(args, dataset=None):
     for sample in view.select_fields([args.source_field, args.target_field]).iter_samples():
         sample_count += 1
         detail, planned = plan_sample(
-            str(sample.id), sample[args.source_field], sample[args.target_field], labels, args.match_iou,
+            str(sample.id),
+            sample[args.source_field],
+            sample[args.target_field],
+            labels,
+            args.match_iou,
+            args.source_tags,
         )
         rows.extend(detail)
         updates.extend(planned)
@@ -149,6 +169,7 @@ def run(args, dataset=None):
     print(json.dumps({
         "mode": "apply" if args.apply else "dry-run",
         "samples": sample_count,
+        "source_tags": list(args.source_tags),
         "moves": len(updates),
         "unchanged": counts["unchanged"],
         "unmatched_source": counts["unmatched_source"],

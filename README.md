@@ -66,7 +66,8 @@ uv run python scripts/update_label_attributes_from_tags.py \
 
 - **分类预测**：用 [分类预测写回脚本](scripts/update_detection_pred_and_eval_tags_from_box_class_prediction_csv.py) 将预测标签和分类错误标记写回原框。
 - **属性预测**：用 [属性预测写回脚本](scripts/update_detection_pred_and_eval_tags_from_box_attr_prediction_csv.py) 将预测标签和各属性的错误标记写回原框。之后在 FiftyOne App 中筛选并复核。
-- **检测预测和漏检误检**：用 [检测复核写回脚本](scripts/update_detection_eval_from_detect_boxes_csv.py) 把预测框写入 `predictions`，再按 FiftyOne 当前真值框重算。框上打 `eval_tp`、`eval_fn`、`eval_fp_dup`、`eval_fp_loc`、`eval_fp_bg`。`--eval-suffix` 让真值框改打 `eval_tp_<suffix>` 和 `eval_fn_<suffix>`，只替换这一组后缀，多个模型可以并存。`--classes` 必填，按 class id 顺序对应 `detection.label`。`--sample-tag` 只标记这一波写回覆盖的样本。
+- **检测预测和漏检误检**：用 [检测复核写回脚本](scripts/update_detection_eval_from_detect_boxes_csv.py) 把评估框写入 `predictions`，再按 FiftyOne 当前真值框重算。预测框打 `eval_tp`、`eval_fp_dup`、`eval_fp_loc`、`eval_fp_bg`。未配对的真值框复制到该预测字段并打 `eval_fn`。真值字段不改。多个模型写入各自的预测字段。`--classes` 必填，按 class id 顺序对应 `detection.label`。`--sample-tag` 只标记这一波写回覆盖的样本。
+- **用检测框移动真值**：用 [真值框移动脚本](scripts/update_ground_truth_from_detections.py) 把已匹配检测框的坐标写回 `ground_truth`。`--source-tags eval_tp` 只使用带该标签的源框。默认预览，`--apply` 才写入。
 
 ## 操作约定
 

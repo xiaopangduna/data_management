@@ -219,19 +219,22 @@ def test_writeback_rematches_against_fiftyone_boxes(tmp_path, monkeypatch):
     )
     assert script.run(args, dataset) == 0
     loaded = dataset[sample_id]
-    assert loaded.ground_truth.detections[0].tags == ["keep", "eval_fn"]
+    assert loaded.ground_truth.detections[0].tags == ["keep", "err_fn"]
     assert loaded.ground_truth.detections[0].bounding_box == GT_BOX
-    assert loaded.ground_truth.detections[1].tags == ["eval_tp"]
+    assert loaded.ground_truth.detections[1].tags == ["tp"]
     assert loaded.ground_truth.detections[1].bounding_box == MOVED_GT_BOX
     assert loaded.ground_truth.detections[2].tags == []
     assert loaded.tags == ["keep", "det_eval"]
     preds = {tuple(item.tags): item for item in loaded.predictions.detections}
-    assert set(preds) == {("eval_tp",), ("eval_fp_bg",)}
+    assert set(preds) == {("eval_tp",), ("eval_fp_bg",), ("eval_fn",)}
     assert preds[("eval_tp",)].label == "head"
     assert preds[("eval_tp",)].confidence == pytest.approx(0.93)
     assert preds[("eval_tp",)].bounding_box == pytest.approx(TP_PRED_BOX)
     assert preds[("eval_fp_bg",)].confidence == pytest.approx(0.81)
     assert preds[("eval_fp_bg",)].bounding_box == pytest.approx(FP_BOX)
+    assert preds[("eval_fn",)].label == "head"
+    assert preds[("eval_fn",)].confidence is None
+    assert preds[("eval_fn",)].bounding_box == pytest.approx(GT_BOX)
     assert loaded.eval_fp.detections == []
     dataset.delete()
 
@@ -271,8 +274,10 @@ def test_writeback_splits_fp_subtypes(tmp_path, monkeypatch):
     assert script.run(args, dataset) == 0
     loaded = dataset[sample_id]
     tags = {tuple(item.tags) for item in loaded.predictions.detections}
-    assert tags == {("eval_tp",), ("eval_fp_dup",), ("eval_fp_loc",), ("eval_fp_bg",)}
-    assert loaded.ground_truth.detections[0].tags == ["eval_fn"]
-    assert loaded.ground_truth.detections[1].tags == ["eval_tp"]
+    assert tags == {("eval_tp",), ("eval_fp_dup",), ("eval_fp_loc",), ("eval_fp_bg",), ("eval_fn",)}
+    missed = next(item for item in loaded.predictions.detections if item.tags == ["eval_fn"])
+    assert missed.bounding_box == pytest.approx(GT_BOX)
+    assert loaded.ground_truth.detections[0].tags == []
+    assert loaded.ground_truth.detections[1].tags == []
     assert loaded.tags == []
     dataset.delete()

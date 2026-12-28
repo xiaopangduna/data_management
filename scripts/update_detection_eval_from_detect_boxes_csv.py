@@ -1,9 +1,9 @@
-"""将检测测试 CSV 中的预测框写回 FiftyOne，并按库内真值框重算评估标签。
+"""将检测测试 CSV 中的预测框写回 FiftyOne，并按库内真值框重算评估结果。
 
 输入是训练仓库测试写出的 ``test_detect_boxes.csv``。一行一个框。
 写回使用 ``source=pred`` 的预测框，``source=no_boxes`` 表示明确的零框
 结果。未出现在 CSV 中的样本不参与评估。CSV 的 ``kind`` 和真值框坐标
-不参与匹配。
+不参与匹配。真值字段只读，评估框全部写在 ``--pred-field``。
 
 写回规则：
 
@@ -15,16 +15,14 @@
 - 同一张图内，同类预测框按置信度从高到低，和 ``--label-field`` 里当前
   真值框按 IoU 贪心匹配。默认 IoU 阈值为 0.5。未提供置信度的框
   排在有置信度的框之后，按 CSV 行号排序。
-- 配对成功的预测框打 ``eval_tp``，未配对真值框打 ``eval_fn``。
-  传入 ``--eval-suffix`` 时，真值框改为 ``eval_tp_<suffix>`` 和 ``eval_fn_<suffix>``，
-  只替换这一组后缀，其他模型留下的后缀标签保留，便于多个模型并存。
-  预测框上的标签不加后缀，因为它们写在各自的 ``--pred-field`` 里。
+- 配对成功的预测框打 ``eval_tp``。未配对真值框复制到 ``--pred-field``，
+  打 ``eval_fn``，坐标和类别与真值框相同，不写置信度。
 - 未配对预测框按误检类型打 ``eval_fp_dup``、``eval_fp_loc`` 或 ``eval_fp_bg``。
   与同类真值 IoU 达到匹配阈值但真值已被占用为 ``eval_fp_dup``，
   IoU 达到 ``--bg-iou`` 但低于匹配阈值打 ``eval_fp_loc``，否则打 ``eval_fp_bg``。
   默认 ``--bg-iou`` 为 0.1。
-- 真值框坐标、``detection.label`` 和其他原有框标签保持原样。
-- 只评估 ``--classes`` 中的类别。其他类别的真值框不打评估标签。
+- 真值框的坐标、``detection.label`` 和标签保持原样。
+- 只评估 ``--classes`` 中的类别。其他类别的真值框不复制。
 - 样本标签只在传入 ``--sample-tag`` 时追加，用来标记这一波写回覆盖的样本。
 - 对不上样本、类别无法映射、坐标不合法的行记入 ``tmp/`` 问题表。
 
@@ -76,21 +74,6 @@ FP_LOC_TAG = "eval_fp_loc"
 FP_BG_TAG = "eval_fp_bg"
 PRED_FIELD = "predictions"
 LEGACY_FP_FIELD = "eval_fp"
-GT_EVAL_TAGS = {
-    TP_TAG,
-    FN_TAG,
-    FP_DUP_TAG,
-    FP_LOC_TAG,
-    FP_BG_TAG,
-    "eval_fp",
-    "tp",
-    "fp",
-    "fn",
-    "fp_dup",
-    "fp_loc",
-    "fp_bg",
-    "err_fn",
-}
 LEGACY_SAMPLE_EVAL_TAGS = {
     "eval_fn",
     "eval_fp",
@@ -139,9 +122,8 @@ class WriteResult:
     csv_rows: int = 0
     pred_rows: int = 0
     ignored_gt: int = 0
-    tagged_tp: int = 0
-    tagged_fn: int = 0
     written_tp: int = 0
+    written_fn: int = 0
     written_fp: int = 0
     written_fp_dup: int = 0
     written_fp_loc: int = 0
@@ -232,13 +214,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         type=sample_tag,
         help="Append this tag to every sample listed in the CSV.",
-    )
-    parser.add_argument(
-        "--eval-suffix",
-        default=None,
-        type=sample_tag,
-        help="Write eval_tp_<suffix> and eval_fn_<suffix> on ground-truth boxes. "
-        "Only this suffix is replaced. Omit to keep the unsuffixed tags.",
     )
     parser.add_argument(
         "--dry-run",
@@ -425,15 +400,6 @@ def resolve_sample_rows(dataset, rows, label_field, result):
     return resolved, present
 
 
-def ground_truth_eval_tags(suffix: str | None) -> tuple[str, str, set[str]]:
-    """Return the TP tag, FN tag, and the ground-truth tags this run may replace."""
-    if not suffix:
-        return TP_TAG, FN_TAG, set(GT_EVAL_TAGS)
-    tp_tag = f"{TP_TAG}_{suffix}"
-    fn_tag = f"{FN_TAG}_{suffix}"
-    return tp_tag, fn_tag, {tp_tag, fn_tag}
-
-
 def apply_rows(
     dataset: fo.Dataset,
     rows: list[BoxRow],
@@ -444,13 +410,11 @@ def apply_rows(
     bg_iou_threshold: float,
     dry_run: bool,
     sample_tag_value: str | None,
-    eval_suffix: str | None = None,
 ) -> WriteResult:
-    """Match CSV predictions to current FiftyOne boxes and write evaluation tags."""
+    """Match CSV predictions to current FiftyOne boxes and write the review field."""
     result = WriteResult(csv_rows=len(rows))
     preds_by_sample: dict[str, list[PredBox]] = defaultdict(list)
     eval_labels = set(class_map.values())
-    gt_tp_tag, gt_fn_tag, replaceable_gt_tags = ground_truth_eval_tags(eval_suffix)
 
     rows, present = resolve_sample_rows(dataset, rows, label_field, result)
     for row in rows:
@@ -482,8 +446,6 @@ def apply_rows(
         )
 
     csv_samples = set(present)
-
-    gt_updates: dict[str, fo.Detections] = {}
     pred_updates: dict[str, list[fo.Detection]] = {}
 
     for sample_id, label in present.items():
@@ -525,35 +487,21 @@ def apply_rows(
                     tags=tags,
                 )
             )
+        for gt_index, hit in enumerate(gt_hit):
+            if hit:
+                continue
+            det_index, name, _box = gt_items[gt_index]
+            written.append(
+                fo.Detection(
+                    label=name,
+                    bounding_box=list(detections[det_index].bounding_box),
+                    tags=[FN_TAG],
+                )
+            )
+            result.written_fn += 1
         pred_updates[sample_id] = written
 
-        if label is None:
-            continue
-        changed = False
-        matched_indexes = {gt_items[index][0] for index, hit in enumerate(gt_hit) if hit}
-        in_scope = {item[0] for item in gt_items}
-        for index, detection in enumerate(detections):
-            current = [str(item) for item in (detection.tags or [])]
-            kept = [tag for tag in current if tag not in replaceable_gt_tags]
-            if index in in_scope:
-                kind = gt_tp_tag if index in matched_indexes else gt_fn_tag
-                desired = [*kept, kind]
-                if kind == gt_tp_tag:
-                    result.tagged_tp += 1
-                else:
-                    result.tagged_fn += 1
-            else:
-                desired = kept
-            if desired != current:
-                changed = True
-                if not dry_run:
-                    detection.tags = desired
-        if changed and not dry_run:
-            gt_updates[sample_id] = label
-
     if not dry_run:
-        if gt_updates:
-            dataset.set_values(label_field, gt_updates, key_field="id")
         dataset.set_values(
             pred_field,
             {sample_id: fo.Detections(detections=boxes) for sample_id, boxes in pred_updates.items()},
@@ -683,9 +631,8 @@ def print_report(args: argparse.Namespace, result: WriteResult, report: Path) ->
         "csv_rows": result.csv_rows,
         "pred_rows": result.pred_rows,
         "ignored_gt": result.ignored_gt,
-        "tagged_tp": result.tagged_tp,
-        "tagged_fn": result.tagged_fn,
         "written_tp": result.written_tp,
+        "written_fn": result.written_fn,
         "written_fp": result.written_fp,
         "written_fp_dup": result.written_fp_dup,
         "written_fp_loc": result.written_fp_loc,
@@ -697,8 +644,6 @@ def print_report(args: argparse.Namespace, result: WriteResult, report: Path) ->
         "issues": len(result.issues),
         "csv_path": report,
     }
-    if args.eval_suffix:
-        values["eval_suffix"] = args.eval_suffix
     if args.sample_tag:
         values["sample_tag"] = args.sample_tag
         values["tagged_samples"] = result.tagged_samples
@@ -732,7 +677,6 @@ def run(args: argparse.Namespace, dataset: fo.Dataset | None = None) -> int:
         float(args.bg_iou),
         args.dry_run,
         args.sample_tag,
-        args.eval_suffix,
     )
     report = write_issues(args.dataset, result.issues)
     print_report(args, result, report)
