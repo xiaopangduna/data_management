@@ -53,13 +53,21 @@ from export_box_and_attrs_to_csv import (
     path_img,
     yolo_center,
 )
-from export_box_classes_to_csv import names, parse_classes, tag_match_kind
 
 SAMPLE_COLUMNS = ("sample_id", "path_img", "img_w", "img_h")
 COLUMNS = (
     "sample_id", "detection_id", "path_img", "img_w", "img_h",
     "cx", "cy", "w", "h", "label", "tags", "label_tag", "class_id",
 )
+
+
+def names(value: str) -> list[str]:
+    items = [part.strip() for part in value.split(",")]
+    if not all(items):
+        raise argparse.ArgumentTypeError("provide comma-separated nonempty names")
+    if len(set(items)) != len(items):
+        raise argparse.ArgumentTypeError("duplicate names are not allowed")
+    return items
 
 
 def label_tags(value: str) -> list[str]:
@@ -99,7 +107,10 @@ def output_stem(args) -> str:
 
 
 def collect_rows(samples, args, out_dir: Path):
-    spec = parse_classes(args.label_tags) if args.label_tags else None
+    rules = {}
+    for entry in args.label_tags:
+        label, tag = entry.split("-", 1)
+        rules.setdefault(label, {})[tag] = entry
     labels = set(args.labels)
     sample_rows = []
     box_rows = []
@@ -117,11 +128,13 @@ def collect_rows(samples, args, out_dir: Path):
             if labels and detection.label not in labels:
                 continue
             combination = ""
-            if spec is not None:
-                kind, combination = tag_match_kind(detection, spec)
-                if kind != "keep":
-                    counts["multi_match_label_tags" if kind == "multi" else "unmatched_label_tags"] += 1
+            if rules:
+                tags = detection.tags or []
+                matches = [entry for tag, entry in rules.get(detection.label, {}).items() if tag in tags]
+                if len(matches) != 1:
+                    counts["multi_match_label_tags" if matches else "unmatched_label_tags"] += 1
                     continue
+                combination = matches[0]
             detection_id = str(detection.id or "")
             try:
                 if not detection_id:

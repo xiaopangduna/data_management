@@ -34,7 +34,7 @@ uv run fiftyone app launch <dataset>
 - **YOLO 框**：用 [update_yolo_labels.py](scripts/update_yolo_labels.py) 给已入库图片补充或更新检测框。COCO 80 类的 YOLO 数据同样先导入图片，再按 split 写回框。
 - **CSV 框和属性**：用 [update_box_and_attrs_from_csv.py](scripts/update_box_and_attrs_from_csv.py) 给已入库图片写入检测框和整数属性。
 - **人脸关键点**：用 [update_face_keypoints.py](scripts/update_face_keypoints.py) 导入 COCO 人脸标注。42 点和 68 点分别写入 `keypoints` 和 `keypoints_68`。
-- **库内去重**：用 [dedup_fiftyone.py](scripts/dedup_fiftyone.py) 标记重复样本，在 App 中复核后再决定是否从数据库移除。导出前按所用脚本确认重复样本的过滤规则。
+- **库内去重**：用 [dedup_fiftyone.py](scripts/dedup_fiftyone.py) 先按相同 SHA-256 或 pHash 删除多余的数据库记录，再按 pHash 距离 <8 分组。加 `--dry-run` 仅在终端预览。正式运行清除完全重复组代表原有的 `keep_*`、`drop_*` 标签；相似组保留全部已有 `keep_8`，无 `keep_8` 的组直接选 ID 最小者。仅依据已保存的哈希和标签，不读取或解码图片；磁盘原图保留。
 
 ### 3. 在 CVAT 修订标注
 
@@ -58,7 +58,7 @@ uv run python scripts/update_label_attributes_from_tags.py \
 ### 4. 导出训练数据
 
 - **YOLO 检测数据**：用 [export_yolo.py](scripts/export_yolo.py) 按样本标签导出训练、验证或测试数据。
-- **框级分类 CSV**：用 [export_box_classes_to_csv.py](scripts/export_box_classes_to_csv.py) 为 `ImageClassifierFromDetectBox` 准备分类训练或评估数据，例如眼睛状态或性别分类。
+- **框级分类 CSV**：用 [export_boxes_to_csv.py](scripts/export_boxes_to_csv.py) 按原始类别（`--labels`）或类别与标签组合（`--label-tags`）导出分类数据，例如 `--label-tags head-eye_open_0,head-eye_open_1`。
 - **框属性 CSV**：用 [export_box_and_attrs_to_csv.py](scripts/export_box_and_attrs_to_csv.py) 导出按检测框组织的多属性训练或评估数据。
 - **COCO 人脸关键点**：用 [export_coco_keypoints.py](scripts/export_coco_keypoints.py) 准备 RTMPose 的 `CocoWholeBodyFaceDataset` 数据。
 
