@@ -12,10 +12,10 @@ App 以刷新字段列表。
 
 示例（在 data_management 目录运行）::
 
-    uv run python scripts/delete_sample_fields.py \\
-      --dataset public_data \\
-      --fields pred_owlv2_large,eval_fp \\
-      --dry-run
+uv run python scripts/delete_sample_fields.py \
+    --dataset public_data \
+    --fields pred_owlv2_large \
+    --dry-run
 """
 
 from __future__ import annotations
