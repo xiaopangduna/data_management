@@ -1,9 +1,10 @@
 """Move existing FiftyOne boxes using matched boxes from another detection field.
 
-All requested sample tags must be present. Match same-label boxes one-to-one,
-highest IoU first. ``--source-tags`` keeps only source boxes that carry every
-listed label tag, for example ``eval_tp``. Preview is the default. Pass
-``--apply`` to write coordinates.
+A sample is included when it has any requested sample tag. Match same-label
+boxes one-to-one, highest IoU first. ``--source-tags`` keeps only source
+boxes that carry every listed label tag, for example ``eval_tp``. Pass
+``--dry-run`` to preview without writing coordinates. An existing ``--report``
+file is overwritten.
 """
 
 from __future__ import annotations
@@ -36,7 +37,12 @@ def parse_args(argv=None):
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--source-field", required=True)
     parser.add_argument("--target-field", default="ground_truth")
-    parser.add_argument("--sample-tags", required=True, type=names)
+    parser.add_argument(
+        "--sample-tags",
+        required=True,
+        type=names,
+        help="Comma-separated sample tags. A sample matches when it has any tag (union).",
+    )
     parser.add_argument("--labels", required=True, type=names)
     parser.add_argument(
         "--source-tags",
@@ -47,9 +53,7 @@ def parse_args(argv=None):
     parser.add_argument("--mode", choices=["move"], default="move")
     parser.add_argument("--match-iou", type=float, default=0.5)
     parser.add_argument("--report", type=Path, default=Path("tmp/update_ground_truth_from_detections.csv"))
-    write = parser.add_mutually_exclusive_group()
-    write.add_argument("--dry-run", action="store_true", help="Preview only (default).")
-    write.add_argument("--apply", action="store_true", help="Write matched box coordinates.")
+    parser.add_argument("--dry-run", action="store_true", help="Preview only; do not write coordinates.")
     args = parser.parse_args(argv)
     if not 0 < args.match_iou <= 1:
         parser.error("--match-iou must be greater than 0 and at most 1")
@@ -138,7 +142,7 @@ def run(args, dataset=None):
         raise ValueError("Only image datasets are supported")
     require_detections_field(dataset, args.source_field)
     require_detections_field(dataset, args.target_field)
-    view = dataset.match_tags(args.sample_tags, all=True)
+    view = dataset.match_tags(args.sample_tags, bool=True, all=False)
     labels = set(args.labels)
     rows = []
     updates = []
@@ -157,17 +161,17 @@ def run(args, dataset=None):
         updates.extend(planned)
 
     args.report.parent.mkdir(parents=True, exist_ok=True)
-    with args.report.open("x", encoding="utf-8", newline="") as handle:
+    with args.report.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=REPORT_COLUMNS)
         writer.writeheader()
         writer.writerows(rows)
 
-    if args.apply and updates:
+    if not args.dry_run and updates:
         dataset.set_label_values(f"{args.target_field}.detections.bounding_box", updates)
 
     counts = Counter(row["status"] for row in rows)
     print(json.dumps({
-        "mode": "apply" if args.apply else "dry-run",
+        "mode": "dry-run" if args.dry_run else "update",
         "samples": sample_count,
         "source_tags": list(args.source_tags),
         "moves": len(updates),

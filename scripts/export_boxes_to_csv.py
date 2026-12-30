@@ -27,7 +27,7 @@ label_tag 是命中的组合，class_id 按 --label-tags 的参数顺序从 0 �
 --dry-run 只预览配置和计数。导出操作只读取 FiftyOne 数据集。
 
 示例：
-  uv run python scripts/export_boxes_to_csv.py \
+uv run python scripts/export_boxes_to_csv.py \
     --dataset BBM08S_head --out-dir tmp/csv --sample-tags test_v302 \
     --labels head --label-tags head-eye_open_0,head-eye_open_1 \
     --fields age:0-3,eye_open:0-1 --dry-run

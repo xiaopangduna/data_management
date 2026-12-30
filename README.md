@@ -67,14 +67,14 @@ uv run python scripts/update_label_attributes_from_tags.py \
 - **分类预测**：用 [分类预测写回脚本](scripts/update_detection_pred_and_eval_tags_from_box_class_prediction_csv.py) 将预测标签和分类错误标记写回原框。
 - **属性预测**：用 [属性预测写回脚本](scripts/update_detection_pred_and_eval_tags_from_box_attr_prediction_csv.py) 将预测标签和各属性的错误标记写回原框。之后在 FiftyOne App 中筛选并复核。
 - **检测预测和漏检误检**：用 [检测复核写回脚本](scripts/update_detection_eval_from_detect_boxes_csv.py) 把评估框写入 `predictions`，再按 FiftyOne 当前真值框重算。预测框打 `eval_tp`、`eval_fp_dup`、`eval_fp_loc`、`eval_fp_bg`。未配对的真值框复制到该预测字段并打 `eval_fn`。真值字段不改。多个模型写入各自的预测字段。`--classes` 必填，按 class id 顺序对应 `detection.label`。`--sample-tag` 只标记这一波写回覆盖的样本。
-- **用检测框移动真值**：用 [真值框移动脚本](scripts/update_ground_truth_from_detections.py) 把已匹配检测框的坐标写回 `ground_truth`。`--source-tags eval_tp` 只使用带该标签的源框。默认预览，`--apply` 才写入。
+- **用检测框移动真值**：用 [真值框移动脚本](scripts/update_ground_truth_from_detections.py) 把已匹配检测框的坐标写回 `ground_truth`。`--sample-tags` 命中任意一个样本标签即可。`--source-tags eval_tp` 只使用带该标签的源框。`--dry-run` 只预览，不加则写入。
 
 ## 操作约定
 
 - 检测框字段默认是 `ground_truth`。来源、split 和复核队列用 sample tags，单个框的标记用 label tags，类别用 `detection.label`，结构化属性用字段。
 - 对支持 `--dry-run` 的脚本，先预览统计，再正式执行。部分脚本预览时也会生成 `tmp/` 中的报告。
 - 查参数、输出和示例时，阅读链接指向的脚本开头，或运行 `uv run python scripts/<脚本名>.py --help`。
-- 常用维护入口：[按图片内容追加 sample tags](scripts/update_tags.py)、[检查异常框](scripts/check_box_bounds.py)、[删除框属性](scripts/delete_label_attributes.py)、[入库前按内容哈希重命名](scripts/rename_images_by_hash.py)。
+- 常用维护入口：[按图片内容追加 sample tags](scripts/update_tags.py)、[检查异常框](scripts/check_box_bounds.py)、[删除框属性](scripts/delete_label_attributes.py)、[删除样本字段](scripts/delete_sample_fields.py)、[入库前按内容哈希重命名](scripts/rename_images_by_hash.py)。
 
 ## 测试
 
