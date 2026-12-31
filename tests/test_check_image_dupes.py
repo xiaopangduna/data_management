@@ -1,6 +1,7 @@
 import csv
 import hashlib
 import importlib.util
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -783,3 +784,18 @@ def test_hash_cache_reuses_copied_new_files(tmp_path, monkeypatch, capsys):
     assert "cache_hits=1" in output
     assert "cache_misses=0" in output
     assert "new=1" in output
+
+
+def test_run_logs_hash_and_classify_progress(tmp_path, monkeypatch, caplog):
+    monkeypatch.chdir(tmp_path)
+    images_dir = tmp_path / "images"
+    out_dir = tmp_path / "out"
+    save_rgb(images_dir / "a.jpg", (1, 2, 3))
+    save_rgb(images_dir / "b.jpg", (4, 5, 6))
+    args = check.parse_args(
+        ["--images-dir", str(images_dir), "--out-dir", str(out_dir), "--dry-run"]
+    )
+    with caplog.at_level(logging.INFO):
+        assert check.run(args, fo=None) == 0
+    assert "Hashed images 2/2" in caplog.text
+    assert "Classified images 2/2" in caplog.text

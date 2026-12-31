@@ -189,6 +189,6 @@ def classify_images(
         if probe.uniform_color_ratio is not None:
             row["uniform_color_ratio"] = f"{probe.uniform_color_ratio:.6f}"
         rows.append(row)
-        if index % 1000 == 0:
-            logger.info("Hashed images %d/%d", index, total)
+        if index % 1000 == 0 or index == total:
+            logger.info("Classified images %d/%d", index, total)
     return rows

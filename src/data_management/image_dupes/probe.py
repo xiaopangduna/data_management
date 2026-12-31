@@ -33,6 +33,7 @@ SUFFIX_FORMAT = {
 }
 DEFAULT_UNIFORM_THRESHOLD = 0.95
 PROBE_CHUNK = 256
+HASH_LOG_INTERVAL = 1000
 
 IMAGE_ERRORS = (OSError, ValueError, SyntaxError, Image.DecompressionBombError)
 
@@ -160,10 +161,21 @@ def iter_probes(
     workers: int,
 ) -> Iterator[Probe]:
     """Yield probes in input order. Workers > 1 only parallelize the probe."""
-    if workers <= 1 or len(images) <= 1:
+    total = len(images)
+    done = 0
+
+    def report(item: Probe) -> Probe:
+        nonlocal done
+        done += 1
+        if done % HASH_LOG_INTERVAL == 0 or done == total:
+            logger.info("Hashed images %d/%d", done, total)
+        return item
+
+    if workers <= 1 or total <= 1:
         for path in images:
-            yield probe(path)
+            yield report(probe(path))
         return
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        for start in range(0, len(images), PROBE_CHUNK):
-            yield from pool.map(probe, images[start : start + PROBE_CHUNK])
+        for start in range(0, total, PROBE_CHUNK):
+            for item in pool.map(probe, images[start : start + PROBE_CHUNK]):
+                yield report(item)
