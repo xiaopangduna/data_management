@@ -3,6 +3,8 @@
 需要时创建持久化数据集，追加解析后的 `filepath` 尚未入库的图片。
 新样本保存 `sha256`、`phash` 和图片元数据。已有样本直接跳过。
 脚本只导入图片。默认只扫描当前目录，指定 `--recursive` 时扫描子目录。
+文件名符合 `video_{video_sha256}_{帧号}.jpg` 时写入 `video_sha256`。
+传入 `--vendor` 时，新样本写入 `vendor`。
 
 入库前先校正图片像素方向，并移除 Orientation 标签或使其为 1。
 其它 Orientation 值的新图会跳过，问题 CSV 记为 exif_orientation；预览
@@ -14,6 +16,13 @@
       --dataset BBM08S_head \\
       --images-dir /path/to/staging/new \\
       --sample-tags head,train \\
+      --dry-run
+
+    uv run python scripts/import_images.py \\
+      --dataset public_data \\
+      --images-dir /path/to/staging/new \\
+      --sample-tags baby_monitor \\
+      --vendor bilibili \\
       --dry-run
 """
 
@@ -39,6 +48,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Import images in subdirectories. Directory symlinks are not followed.",
     )
+    parser.add_argument(
+        "--vendor",
+        default=None,
+        type=nonempty,
+        help="Write this value to sample field vendor on newly imported images.",
+    )
     parser.add_argument("--dry-run", action="store_true")
     return parser.parse_args(argv)
 
@@ -56,6 +71,7 @@ def main(argv: list[str] | None = None) -> int:
             args.sample_tags,
             args.dry_run,
             recursive=args.recursive,
+            vendor=args.vendor,
         )
     except KeyboardInterrupt:
         logger.error("Interrupted")

@@ -9,7 +9,11 @@ import pytest
 from PIL import Image
 
 from data_management import image_import
-from data_management.image_import import prepare_images, run_images
+from data_management.image_import import (
+    prepare_images,
+    run_images,
+    video_sha256_from_filename,
+)
 from data_management.media_hash import PHASH_ALGORITHM, compute_phash_hex
 
 ROOT = Path(__file__).parents[1]
@@ -54,6 +58,7 @@ def test_parse_args_dedupes_tags():
     assert args.sample_tags == ["head", "train"]
     assert args.dry_run is False
     assert args.recursive is False
+    assert args.vendor is None
 
 
 def test_parse_args_recursive():
@@ -69,6 +74,35 @@ def test_parse_args_recursive():
         ]
     )
     assert args.recursive is True
+
+
+def test_parse_args_vendor():
+    args = import_images.parse_args(
+        [
+            "--dataset",
+            "public_data",
+            "--images-dir",
+            "/tmp/images",
+            "--sample-tags",
+            "baby_monitor",
+            "--vendor",
+            "bilibili",
+        ]
+    )
+    assert args.vendor == "bilibili"
+    with pytest.raises(SystemExit):
+        import_images.parse_args(
+            [
+                "--dataset",
+                "public_data",
+                "--images-dir",
+                "/tmp/images",
+                "--sample-tags",
+                "baby_monitor",
+                "--vendor",
+                "  ",
+            ]
+        )
 
 
 def test_prepare_images_skips_existing(tmp_path: Path):
@@ -263,3 +297,56 @@ def test_run_images_keeps_sample_when_phash_fails(tmp_path: Path, monkeypatch: p
     text = (tmp_path / "tmp" / "import_images_demo.csv").read_text(encoding="utf-8")
     assert "media_error" in text
     assert "bad.jpg" in text
+
+
+VIDEO_HASH = "01a6cafe25d57018ed3fb430861c565889ee63c768bcde43142d0f9e4676da62"
+
+
+def test_video_sha256_from_filename():
+    assert video_sha256_from_filename(f"video_{VIDEO_HASH}_00000.jpg") == VIDEO_HASH
+    assert video_sha256_from_filename(f"video_{VIDEO_HASH.upper()}_12.JPG") == VIDEO_HASH
+    assert video_sha256_from_filename("a.jpg") is None
+    assert video_sha256_from_filename(f"{VIDEO_HASH}_00000.jpg") is None
+    assert video_sha256_from_filename(f"video_{VIDEO_HASH}.jpg") is None
+    assert video_sha256_from_filename("video_00000.jpg") is None
+
+
+def test_prepare_images_reads_video_sha256_and_vendor(tmp_path: Path):
+    images = tmp_path / "images"
+    images.mkdir()
+    video_name = f"video_{VIDEO_HASH}_00000.jpg"
+    (images / video_name).write_bytes(b"x")
+    (images / "plain.jpg").write_bytes(b"y")
+    result = prepare_images(
+        images, ["baby_monitor"], set(), dry_run=False, vendor="bilibili",
+    )
+    by_name = {item.filename: item for item in result.pending}
+    assert by_name[video_name].video_sha256 == VIDEO_HASH
+    assert by_name[video_name].vendor == "bilibili"
+    assert by_name["plain.jpg"].video_sha256 is None
+    assert by_name["plain.jpg"].vendor == "bilibili"
+
+
+def test_run_images_writes_video_sha256_and_vendor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    images = tmp_path / "images"
+    images.mkdir()
+    video_path = images / f"video_{VIDEO_HASH}_00000.jpg"
+    plain_path = images / "plain.jpg"
+    Image.new("RGB", (16, 8), (1, 2, 3)).save(video_path)
+    Image.new("RGB", (16, 8), (4, 5, 6)).save(plain_path)
+    holder = install_fake_dataset(monkeypatch)
+    assert run_images(
+        "demo", images, ["baby_monitor"], dry_run=False, vendor="bilibili",
+    ) == 0
+    dataset = holder["dataset"]
+    assert isinstance(dataset, FakeDataset)
+    by_name = {sample.filename: sample for sample in dataset.samples}
+    video = by_name[video_path.name]
+    plain = by_name[plain_path.name]
+    assert video["video_sha256"] == VIDEO_HASH
+    assert video["vendor"] == "bilibili"
+    assert "video_sha256" not in plain
+    assert plain["vendor"] == "bilibili"
+    assert video.tags == ["baby_monitor"]

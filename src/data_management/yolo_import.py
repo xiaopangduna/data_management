@@ -56,6 +56,8 @@ class PendingSample:
     label_filepath: str | None
     tags: list[str]
     relpath: str | None = None
+    video_sha256: str | None = None
+    vendor: str | None = None
 
 
 @dataclass

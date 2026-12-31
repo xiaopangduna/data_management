@@ -12,7 +12,9 @@
 `abnormal/`。加 `--save-dupes` 时还会复制 `exact_dup`、`near_dup`、
 `batch_dup` 和 `batch_near`。默认平铺并保留原文件名，同名时追加
 `-2`、`-3` 等后缀。指定 `--rename-by-hash` 可使用 `{sha256}{ext}`。
-脚本不修改数据集。
+脚本不修改数据集。每次运行把图片哈希写入 `--out-dir/hashes.csv`。
+路径、大小、修改时间和近纯色阈值都相同的文件会复用缓存，分类仍按当次参数重算。
+若 `--images-dir` 是上次输出的 `new/`，也会读取其上级目录中的 `hashes.csv`。
 
 默认递归，可用 --no-recursive 只扫描当前目录。将 new/ 交给 import_images.py。
 报告为 tmp/check_image_dupes_<数据集>.csv 或 tmp/check_image_dupes_folder.csv。
@@ -49,6 +51,14 @@ import os
 from collections import Counter
 from pathlib import Path
 
+from data_management.image_dupes.cache import (
+    HASH_CACHE_NAME,
+    add_materialized_records,
+    cache_paths,
+    load_hash_cache,
+    records_from_probes,
+    write_hash_cache,
+)
 from data_management.image_dupes.classify import (
     CheckOptions, DatasetIndex, build_hash_indexes as build_hash_indexes,
     classify_image as classify_image, classify_images, load_dataset_index,
@@ -57,7 +67,9 @@ from data_management.image_dupes.output import (
     REPORT_STATUSES, destination_for as destination_for, empty_row as empty_row,
     plan_materialize, rows_for_non_images, write_report,
 )
-from data_management.image_dupes.probe import DEFAULT_UNIFORM_THRESHOLD, probe_files, scan_files
+from data_management.image_dupes.probe import (
+    DEFAULT_UNIFORM_THRESHOLD, Probe, probe_files, scan_files,
+)
 from data_management.media_hash import compute_phash_hex, compute_sha256_hex, phash_hex_from_image
 from data_management.utils.files import apply_materialize
 from data_management.utils.phash import PHASH_BITS, PhashIndex
@@ -172,6 +184,42 @@ def list_non_images(root: Path, recursive: bool) -> list[Path]:
     return scan_files(root, recursive)[1]
 
 
+def probe_images(
+    images: list[Path],
+    images_dir: Path,
+    out_dir: Path,
+    *,
+    workers: int,
+    need_phash: bool,
+    threshold: float,
+    compute_sha256=None,
+    compute_phash=None,
+    phash_from_image=None,
+) -> tuple[list[Probe], int, int]:
+    """Return probes in input order, using cached hashes when files are unchanged."""
+    cache = load_hash_cache(cache_paths(images_dir, out_dir))
+    slots: list[Probe | None] = []
+    misses: list[Path] = []
+    hits = 0
+    for path in images:
+        cached = cache.lookup(path, need_phash=need_phash, threshold=threshold)
+        if cached is None:
+            slots.append(None)
+            misses.append(path)
+        else:
+            slots.append(cached)
+            hits += 1
+    logger.info("Hash cache hits %d misses %d", hits, len(misses))
+    probed = list(probe_files(
+        misses, workers=workers, need_phash=need_phash, threshold=threshold,
+        compute_sha256=compute_sha256, compute_phash=compute_phash,
+        phash_from_image=phash_from_image,
+    )) if misses else []
+    miss_iter = iter(probed)
+    probes = [item if item is not None else next(miss_iter) for item in slots]
+    return probes, hits, len(misses)
+
+
 def hash_and_classify(
     images: list[Path],
     by_sha: dict[str, list[tuple[str, str]]],
@@ -218,8 +266,9 @@ def run(args: argparse.Namespace, fo=None, compute_sha256=None, compute_phash=No
         compute_sha256 = compute_sha256_hex
     if compute_phash is None:
         compute_phash = compute_phash_hex
-    probes = probe_files(
-        images, workers=args.workers, need_phash=need_phash,
+    probes, cache_hits, cache_misses = probe_images(
+        images, images_dir, out_dir,
+        workers=args.workers, need_phash=need_phash,
         threshold=args.uniform_color_threshold,
         compute_sha256=None if builtin else compute_sha256,
         compute_phash=None if builtin else compute_phash,
@@ -234,6 +283,7 @@ def run(args: argparse.Namespace, fo=None, compute_sha256=None, compute_phash=No
         resolve_collisions=not args.rename_by_hash,
     )
     report = write_report(args.dataset or FOLDER_REPORT_NAME, rows)
+    hash_records = records_from_probes(probes, args.uniform_color_threshold)
     counts = Counter(row["status"] for row in rows)
     print(f"mode={'dry-run' if args.dry_run else 'write'}")
     print(f"dataset={args.dataset or 'none'}")
@@ -242,6 +292,8 @@ def run(args: argparse.Namespace, fo=None, compute_sha256=None, compute_phash=No
     print(f"workers={args.workers}")
     print(f"scanned={len(images)}")
     print(f"non_image={len(non_images)}")
+    print(f"cache_hits={cache_hits}")
+    print(f"cache_misses={cache_misses}")
     for status in REPORT_STATUSES:
         print(f"{status}={counts[status]}")
     if dataset is not None:
@@ -252,9 +304,16 @@ def run(args: argparse.Namespace, fo=None, compute_sha256=None, compute_phash=No
     print(f"skipped_dup_copies={skipped_dupes}")
     print(f"csv_path={report}")
     if args.dry_run:
+        hash_cache = write_hash_cache(out_dir / HASH_CACHE_NAME, hash_records)
+        print(f"hash_cache={hash_cache}")
         print("written=0")
     else:
         written = apply_materialize(to_write)
+        hash_records = add_materialized_records(
+            hash_records, probes, rows, args.uniform_color_threshold,
+        )
+        hash_cache = write_hash_cache(out_dir / HASH_CACHE_NAME, hash_records)
+        print(f"hash_cache={hash_cache}")
         print(f"written={written}")
     return 0
 

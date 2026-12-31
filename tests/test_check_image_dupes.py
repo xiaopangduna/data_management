@@ -706,3 +706,80 @@ def test_uniform_color_threshold(tmp_path, monkeypatch):
     assert check.main([*args, "--uniform-color-threshold", "0.96"]) == 0
     with report.open() as handle:
         assert next(csv.DictReader(handle))["status"] == "new"
+
+
+def test_hash_cache_reuses_unchanged_files(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    images_dir = tmp_path / "images"
+    out_dir = tmp_path / "out"
+    save_rgb(images_dir / "a.jpg", (1, 2, 3))
+    save_rgb(images_dir / "b.jpg", (4, 5, 6))
+    args = check.parse_args(
+        ["--images-dir", str(images_dir), "--out-dir", str(out_dir), "--dry-run"]
+    )
+    assert check.run(args, fo=None) == 0
+    first = capsys.readouterr().out
+    assert "cache_hits=0" in first
+    assert "cache_misses=2" in first
+    cache_path = out_dir / "hashes.csv"
+    assert cache_path.is_file()
+
+    def boom(_path: Path) -> str:
+        raise AssertionError("cached files should not be hashed again")
+
+    assert check.run(args, fo=None, compute_sha256=boom, compute_phash=boom) == 0
+    second = capsys.readouterr().out
+    assert "cache_hits=2" in second
+    assert "cache_misses=0" in second
+    assert "scanned=2" in second
+
+
+def test_hash_cache_invalidates_changed_file(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    images_dir = tmp_path / "images"
+    out_dir = tmp_path / "out"
+    path = save_rgb(images_dir / "a.jpg", (1, 2, 3))
+    args = check.parse_args(
+        ["--images-dir", str(images_dir), "--out-dir", str(out_dir), "--dry-run"]
+    )
+    assert check.run(args, fo=None) == 0
+    capsys.readouterr()
+    save_rgb(path, (9, 8, 7))
+    assert check.run(args, fo=None) == 0
+    output = capsys.readouterr().out
+    assert "cache_hits=0" in output
+    assert "cache_misses=1" in output
+
+
+def test_hash_cache_reuses_copied_new_files(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    images_dir = tmp_path / "images"
+    out_dir = tmp_path / "out"
+    save_rgb(images_dir / "a.jpg", (1, 2, 3))
+    first_args = check.parse_args(
+        ["--images-dir", str(images_dir), "--out-dir", str(out_dir)]
+    )
+    assert check.run(first_args, fo=None) == 0
+    capsys.readouterr()
+    copied = out_dir / "new" / "a.jpg"
+    assert copied.is_file()
+
+    def boom(_path: Path) -> str:
+        raise AssertionError("copied files should reuse cached hashes")
+
+    second_args = check.parse_args(
+        [
+            "--images-dir",
+            str(out_dir / "new"),
+            "--out-dir",
+            str(tmp_path / "out8"),
+            "--hamming-max",
+            "8",
+            "--dry-run",
+        ]
+    )
+    assert check.run(second_args, fo=None, compute_sha256=boom, compute_phash=boom) == 0
+    output = capsys.readouterr().out
+    assert "cache_hits=1" in output
+    assert "cache_misses=0" in output
+    assert "new=1" in output

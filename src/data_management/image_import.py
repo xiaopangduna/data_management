@@ -3,11 +3,14 @@
 Scan one directory, skip existing filepaths, and append new samples.
 Each new sample gets sha256, phash, and image metadata. Does not read
 labels. Subdirectories are included only when recursive is set.
+Filenames ``video_{video_sha256}_{frame}.jpg`` also store ``video_sha256``.
+``vendor`` is written when the caller supplies it.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,7 +38,10 @@ logger = logging.getLogger(__name__)
 PHASH_FIELD = "phash"
 PHASH_ALGORITHM_FIELD = "phash_algorithm"
 SHA256_FIELD = "sha256"
+VIDEO_SHA256_FIELD = "video_sha256"
+VENDOR_FIELD = "vendor"
 MEDIA_LOG_INTERVAL = 2000
+VIDEO_FRAME_NAME = re.compile(r"^video_([0-9a-fA-F]{64})_\d+\.[^.]+$")
 
 
 @dataclass
@@ -55,6 +61,14 @@ class ImagePrepareResult:
     pending: list[PendingSample] = field(default_factory=list)
 
 
+def video_sha256_from_filename(filename: str) -> str | None:
+    """Return the video hash encoded in ``video_{video_sha256}_{frame}.ext``."""
+    match = VIDEO_FRAME_NAME.fullmatch(filename)
+    if match is None:
+        return None
+    return match.group(1).lower()
+
+
 def prepare_images(
     images_dir: Path,
     tags: list[str],
@@ -62,6 +76,7 @@ def prepare_images(
     dry_run: bool,
     *,
     recursive: bool = False,
+    vendor: str | None = None,
 ) -> ImagePrepareResult:
     items, image_subdirs = scan_images(images_dir, recursive=recursive)
     result = ImagePrepareResult(items_count=len(items))
@@ -84,7 +99,17 @@ def prepare_images(
             continue
         if dry_run:
             continue
-        result.pending.append(PendingSample(filepath, filename, None, None, list(tags)))
+        result.pending.append(
+            PendingSample(
+                filepath,
+                filename,
+                None,
+                None,
+                list(tags),
+                video_sha256=video_sha256_from_filename(filename),
+                vendor=vendor,
+            )
+        )
     return result
 
 
@@ -183,6 +208,10 @@ def _make_image_sample(fo_module: object, pending: PendingSample, media: ImageMe
         sample[PHASH_ALGORITHM_FIELD] = PHASH_ALGORITHM
     if media.metadata is not None:
         sample.metadata = media.metadata
+    if pending.video_sha256:
+        sample[VIDEO_SHA256_FIELD] = pending.video_sha256
+    if pending.vendor:
+        sample[VENDOR_FIELD] = pending.vendor
     return sample
 
 
@@ -216,11 +245,16 @@ def run_images(
     dry_run: bool,
     *,
     recursive: bool = False,
+    vendor: str | None = None,
 ) -> int:
     print(f"mode={'dry-run' if dry_run else 'import'} dataset_name={dataset_name}", flush=True)
+    if vendor:
+        print(f"vendor={vendor}", flush=True)
     fo_module = _import_fiftyone()
     dataset, existing = load_existing_filepaths(fo_module, dataset_name)
-    result = prepare_images(images_dir, tags, existing, dry_run, recursive=recursive)
+    result = prepare_images(
+        images_dir, tags, existing, dry_run, recursive=recursive, vendor=vendor,
+    )
     if result.items_count == 0:
         logger.error("No images in directory: %s", images_dir)
         return 1
