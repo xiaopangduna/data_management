@@ -75,14 +75,17 @@ export FIFTYONE_CVAT_PASSWORD='...'
 
 ## FiftyOne App 筛选
 
-查看交集标签
-打开 [http://localhost:5151](http://localhost:5151)
-点顶部 + add stage
-选 MatchTags
-tags 填多个，例如 ["train", "big_face"]
-把 all 设为 True
+### 筛选同时具有多个 Sample tag 的样本
 
-  左侧 **Label tags** 同时勾选两个框标签是「有其中一个即可」。要同时具备，用图片网格上方的视图栏：
+1. 打开 [FiftyOne App](http://localhost:5151)，点击图片网格上方视图栏的 **+ Add stage**，选择 `MatchTags`。
+2. 在 **tags** 中输入样本标签数组，例如 `["train", "big_face"]`，按回车确认。
+3. 将 **bool** 设为 `True`，将 **all** 设为 `True`，每项按回车确认。
+
+网格只显示同时带有 `train` 和 `big_face` 的样本。样本还可以带有其他标签。需要更多条件时，把标签名继续加到 **tags** 数组中。
+
+### 按 Label tag 筛选标注框
+
+左侧 **Label tags** 同时勾选两个框标签是「有其中一个即可」。要同时具备，用图片网格上方的视图栏：
 
 1. 点视图栏右侧 **+**，输入 `FilterLabels` 并回车。
 2. **field** 填 `ground_truth`，回车。
