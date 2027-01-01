@@ -166,7 +166,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--uniform-color-threshold", type=float, default=DEFAULT_UNIFORM_THRESHOLD,
-        help="Flag near-solid images at or above this RGB coverage (0, 1], default 0.95.",
+        help="Flag near-solid images at or above this RGB coverage (0, 1], default 0.80.",
     )
     parser.add_argument("--dry-run", action="store_true", help="Write CSV only; do not write media.")
     args = parser.parse_args(argv)
